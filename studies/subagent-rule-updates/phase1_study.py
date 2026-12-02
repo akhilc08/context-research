@@ -276,7 +276,7 @@ def score_branch(files: dict[str, str], task: str, session: str) -> dict:
     }
 
 
-def execute(client: Any, output: Path, config: dict, start_rep: int = 0) -> None:
+def execute(client: Any, output: Path, config: dict, start_rep: int = 0, resume_from: Path | None = None) -> None:
     sessions = config.get("sessions", list(SESSIONS))
     conditions = config["conditions"]
     for rep in range(start_rep, config["repetitions"]):
@@ -285,6 +285,14 @@ def execute(client: Any, output: Path, config: dict, start_rep: int = 0) -> None
         for session in sessions:
             for condition in conditions:
                 key = f"{session}__{condition}"
+                prev_record_path = (resume_from / f"rep-{rep:02d}" / "prep" / key / "record.json") if resume_from else None
+                if prev_record_path and prev_record_path.is_file():
+                    prev_record = json.loads(prev_record_path.read_text())
+                    if prev_record.get("setup_valid") and "final_history" in prev_record and "system" in prev_record:
+                        save(repdir / "prep" / key / "record.json", prev_record)
+                        prepared[key] = (prev_record["final_history"], prev_record["system"])
+                        print(f"REUSED_PREP {rep}:{key}", flush=True)
+                        continue
                 history, record = prepare(client, session, condition, repdir / "prep" / key, f"rep{rep}/prep/{key}", config)
                 save(repdir / "prep" / key / "record.json", record)
                 if not record["setup_valid"]:
@@ -411,6 +419,7 @@ def main() -> int:
     parser.add_argument("--model-index", type=int, default=0)
     parser.add_argument("--repetitions", type=int)
     parser.add_argument("--start-rep", type=int, default=0)
+    parser.add_argument("--resume-from", type=Path)
     parser.add_argument("--screen-prohibition", action="store_true")
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--analyze", type=Path)
@@ -443,7 +452,7 @@ def main() -> int:
             if args.screen_prohibition:
                 screen_prohibition(client, output, config, reps=args.repetitions or 5)
             else:
-                execute(client, output, config, args.start_rep)
+                execute(client, output, config, args.start_rep, resume_from=args.resume_from)
         except Exception as exc:
             failure = {"type": type(exc).__name__, "message": str(exc)}
             save(output / "run_error.json", failure)

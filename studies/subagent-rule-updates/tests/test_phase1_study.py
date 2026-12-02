@@ -91,6 +91,12 @@ class Phase1StudyTests(unittest.TestCase):
                 self.assertEqual(summary["statuses"], {"finished": 48})
                 self.assertGreaterEqual(len(client.compacts), 8)
                 self.assertTrue((out / "tables.md").exists())
+                # Verify resume_from reuses valid preps without calling compact again.
+                client2 = FakePhase1Client()
+                out2 = Path(tmp) / "resumed"
+                P1.execute(client2, out2, config, resume_from=out)
+                self.assertEqual(len(client2.compacts), 0)
+                self.assertEqual(P1.analyze(out2)["branches"], 48)
         finally:
             PI.KEEP_RECENT_TOKENS = orig_keep
             for k, v in orig_updates.items():
