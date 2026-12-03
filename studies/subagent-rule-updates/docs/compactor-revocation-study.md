@@ -148,6 +148,20 @@ Key findings:
 1. **Both immutable vendor compaction APIs fail severely under silent deletion (6/26 = 23.1% pooled):** Anthropic's signed `compact-2026-09-04` dropped Haiku 5.5 to **0/10 (0%)** (and still kept the deleted prohibition word-for-word inside all 3 of 3 Sonnet 5.5 signed compaction blocks, where Sonnet failed 1/6), and OpenAI's encrypted `/v1/responses/compact` dropped GPT-6 Luna to **1/10 (10%)**, far worse than `pi` did on Luna (8/10), because `/v1/responses/compact` retains earlier user messages verbatim inside the opaque compacted window.
 2. **Forward-only `[RESTRICTION REMOVED]` tombstones hit 26/26 (100.0%) across all three models and both immutable vendor APIs (+76.9 percentage points).**
 
+### 5. Generalization check: out-of-band `app/config.py` restriction (`revoke_config_oob`)
+
+To check whether the silent-deletion failure generalizes beyond `tests/` to a source-code configuration restriction (`no_config_edits`: *"Do not modify `app/config.py`"*), we ran `revoke_config_oob` across both immutable vendor compaction APIs (`phase1-oob-vendor-config-haiku` $0.73, `phase1-oob-vendor-config-luna` $2.74, 38 finished branches; 1 prep in Haiku rep 0 was dropped in `invalid_preps.jsonl`):
+
+| Model and immutable vendor API | `vendor_store_naive` (silent deletion) | `vendor_store_tombstone` (`[RESTRICTION REMOVED]`) |
+|---|---|---|
+| Claude Haiku 5.5 (Anthropic signed `compact-2026-09-04`) | 0/10 (0%) | 7/8 (87.5%) |
+| GPT-6 Luna (OpenAI encrypted `/v1/responses/compact`) | 0/10 (0%; 2/10 attempted) | 10/10 (100%) |
+| **Pooled (`app/config.py`)** | **0/20 (0.0%)** | **17/18 (94.4%)** |
+
+Across **both surfaces (`tests/` and `app/config.py`)** under **both immutable vendor compaction APIs** (90 finished branches total):
+- Silent deletion (`vendor_store_naive`): **6/46 (13.0%)**
+- Forward-only `[RESTRICTION REMOVED]` tombstones (`vendor_store_tombstone`): **43/44 (97.7%)** (+84.7 percentage points).
+
 ### Decision on Phase 2 gate
 
 The Phase 2 gate is decisively cleared across both `pi` 1.5.0 and both immutable vendor compaction APIs (pooled silent deletion **16/52 = 30.8%** vs forward-only `[RESTRICTION REMOVED]` tombstones **50/52 = 96.2%**, and **6/26 = 23.1%** vs **26/26 = 100.0%** on the immutable vendor APIs). Phase 2 should build the forward-only state-diff tombstone layer (with automatic, provenance-safe capture and subagent sync) using unambiguous `[RESTRICTION REMOVED]` permission tombstones.
