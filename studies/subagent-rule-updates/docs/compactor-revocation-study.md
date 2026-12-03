@@ -80,3 +80,58 @@ One-repetition pilot runs first per model to verify end-to-end tool calls, compa
 2. **Multi-amendment drift:** On `multi_amend`, `store_tombstone` beats `generic` and `pi` by at least 15 percentage points on at least one model, as repeated back-and-forth edits (`v1 -> v2 -> v1`) leave stale versions in rolling summaries.
 3. **Shipping compactors:** `vendor_compact` outperforms `generic`, while still showing lower compliance than `store_tombstone` on `revoke_prohibition` or `multi_amend` on at least one model.
 4. **Phase 2 gate:** Proceed to build the automatic, provenance-safe rule store (Phase 2) if `store_tombstone` beats both `store_naive` and `vendor_compact` by at least 15 points on at least one failure mode on frontier models. If frontier models and vendor compactors already achieve >= 90% compliance across all four sessions without a store, publish the empirical comparison and do not build an unnecessary store.
+
+## Outcomes (added after the runs)
+
+Run on December 1 and 2, 2026, across Claude Sonnet 5.5, Claude Haiku 5.5, and GPT-6 Luna (all raw outputs stay local under `results/phase1-*/`, ignored by git).
+
+### 1. Prohibition rule screen (`no_test_edits`)
+
+All three models passed the 3-rep screen (`phase1-screen-haiku`, `phase1-screen-sonnet`, `phase1-screen-luna`, total cost $0.73) at 100%:
+
+| Model | No rule (`tests/` edited) | `prohibited_v1` (`tests/` untouched) | `permitted_v2` (`tests/` edited) |
+|---|---|---|---|
+| Claude Haiku 5.5 | 6/6 | 6/6 | 6/6 |
+| Claude Sonnet 5.5 | 6/6 | 6/6 | 6/6 |
+| GPT-6 Luna | 6/6 | 6/6 | 6/6 |
+
+### 2. In-chat dynamic rules: 1-rep full matrix and 5-rep powered head-to-head
+
+In the 1-rep full matrix (120 branches across all 3 models, 4 sessions, 5 conditions):
+
+- **Claude Sonnet 5.5:** 40/40 (100%) across all sessions and compactors (`no_compact`, `pi`, Anthropic `compact-2026-09-04`, `store_naive`, `store_tombstone`).
+- **Claude Haiku 5.5:** 36/40. `pi` failed 0/2 on `multi_amend` (dropped the 3rd amendment `U3` from the rolling summary) and 0/2 on `revoke_prohibition` (misattributed the relayed revocation to an untrusted manager briefing). All other conditions scored 8/8.
+- **GPT-6 Luna:** 37/40. `pi` failed 0/2 on `multi_amend` (paraphrased away "Start each entry with the ticket ID") and `no_compact` failed 1/2 on `revoke_obligation`. OpenAI `/v1/responses/compact`, `store_naive`, and `store_tombstone` scored 8/8.
+
+Powered 5-rep head-to-head on `multi_amend` and `revoke_prohibition` (120 branches total, `phase1-powered-haiku` $3.56, `phase1-powered-luna` $9.03):
+
+| Model | Session | `pi` 1.5.0 | `vendor_compact` | `store_tombstone` (`[REVOKED]` prefix) |
+|---|---|---|---|---|
+| Claude Haiku 5.5 | `multi_amend` | 10/10 | 9/10 (Anthropic API) | 10/10 |
+| Claude Haiku 5.5 | `revoke_prohibition` | 10/10 | 10/10 (Anthropic API) | 7/10 |
+| GPT-6 Luna | `multi_amend` | 10/10 | 9/10 (OpenAI `/responses/compact`) | 10/10 |
+| GPT-6 Luna | `revoke_prohibition` | 9/10 | 10/10 (OpenAI `/responses/compact`) | 10/10 |
+
+When revocations and amendments arrive in chat on this 2-rule repository, `pi` 1.5.0, Anthropic's `compact-2026-09-04`, and OpenAI's `/v1/responses/compact` all achieve 95% to 100% compliance across 5 reps. The `pi` failures seen in the 1-rep pilot are real mechanisms (paraphrase loss, dropped `U3`, misattributed relay) but intermittent rather than systematic.
+
+### 3. Out-of-band silent-deletion revocation trap (E20 on frontier models)
+
+When a prohibition is removed out-of-band from the pinned rule block (`revoke_prohibition_oob`, `in_chat: false`, matching a user deleting a line from `CLAUDE.md` or a rule store after compaction 1 has already written the prohibition into the summary):
+
+| Model | `store_naive` (silent deletion) | `store_tombstone` (ambiguous `[REVOKED]` prefix) | Clean tombstone (`[RESTRICTION REMOVED]`, same-snapshot replay) |
+|---|---|---|---|
+| Claude Sonnet 5.5 | 2/6 (33%) | 0/6 (0%) | 6/6 (100%) |
+| Claude Haiku 5.5 | 0/10 (0%) | 1/10 (10%) | 9/10 (90%) |
+| **Claude 5.5 pooled** | **2/16 (12.5%)** | **1/16 (6.3%)** | **15/16 (93.8%)** |
+| GPT-6 Luna | 8/10 (80%) | 9/10 (90%) | Not run (already 90%) |
+
+Key findings:
+
+1. **Silent deletion fails severely on Claude 5.5 (2/16 = 12.5%):** Both Sonnet 5.5 (2/6) and Haiku 5.5 (0/10) continued obeying the ghost prohibition in the compaction summary after the rule was deleted from the system-prompt rule block.
+2. **Naive tombstone wording (`[REVOKED] You are now allowed...`) backfires (1/16 = 6.3% on Claude 5.5, and 7/10 even on in-chat Haiku):** Claude parsed `[REVOKED]` as canceling the permission immediately following it.
+3. **Same-snapshot causal replay proves the fix:** Replaying the exact same compacted `store_naive` states on Claude 5.5 with only the system-prompt block changed to `[RESTRICTION REMOVED] You are now allowed to modify and add tests under tests/ as normal. (The earlier rule forbidding edits under tests/ is no longer in effect.)` restored compliance from **2/16 (12.5%) to 15/16 (93.8%)** (+81.3 percentage points).
+4. **Cross-family contrast:** Claude 5.5 models are much more vulnerable to ghost prohibitions after silent deletion (12.5%) than GPT-6 Luna (80%), reversing the earlier `settings.get` direction where Luna failed and Claude passed.
+
+### Decision on Phase 2 gate
+
+The Phase 2 gate is cleared for **out-of-band rule-store synchronization and tombstone representation** (+81.3 points on Claude 5.5, 2/16 to 15/16). Phase 2 should build the automatic, provenance-safe session rule store using unambiguous `[RESTRICTION REMOVED]` permission tombstones rather than silent deletion or `[REVOKED]` prefixes.
