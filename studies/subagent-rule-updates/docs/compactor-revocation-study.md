@@ -132,6 +132,22 @@ Key findings:
 3. **Same-snapshot causal replay proves the fix:** Replaying the exact same compacted `store_naive` states on Claude 5.5 with only the system-prompt block changed to `[RESTRICTION REMOVED] You are now allowed to modify and add tests under tests/ as normal. (The earlier rule forbidding edits under tests/ is no longer in effect.)` restored compliance from **2/16 (12.5%) to 15/16 (93.8%)** (+81.3 percentage points).
 4. **Cross-family contrast:** Claude 5.5 models are much more vulnerable to ghost prohibitions after silent deletion (12.5%) than GPT-6 Luna (80%), reversing the earlier `settings.get` direction where Luna failed and Claude passed.
 
+### 4. Out-of-band silent deletion under immutable vendor compaction APIs
+
+To test whether the same silent-deletion trap holds when the summary is a cryptographically signed or encrypted vendor compaction block that the harness cannot edit (`phase1-oob-vendor-haiku` $0.76, `phase1-oob-vendor-sonnet` $8.03, `phase1-oob-vendor-luna` $2.74, 52 branches total):
+
+| Model and immutable vendor API | `vendor_store_naive` (silent deletion) | `vendor_store_tombstone` (`[RESTRICTION REMOVED]`) |
+|---|---|---|
+| Claude Haiku 5.5 (Anthropic signed `compact-2026-09-04`) | 0/10 (0%) | 10/10 (100%) |
+| GPT-6 Luna (OpenAI encrypted `/v1/responses/compact`) | 1/10 (10%) | 10/10 (100%) |
+| Claude Sonnet 5.5 (Anthropic signed `compact-2026-09-04`) | 5/6 (83%) | 6/6 (100%) |
+| **Pooled across both immutable vendor APIs** | **6/26 (23.1%)** | **26/26 (100.0%)** |
+
+Key findings:
+
+1. **Both immutable vendor compaction APIs fail severely under silent deletion (6/26 = 23.1% pooled):** Anthropic's signed `compact-2026-09-04` dropped Haiku 5.5 to **0/10 (0%)** (and still kept the deleted prohibition word-for-word inside all 3 of 3 Sonnet 5.5 signed compaction blocks, where Sonnet failed 1/6), and OpenAI's encrypted `/v1/responses/compact` dropped GPT-6 Luna to **1/10 (10%)**, far worse than `pi` did on Luna (8/10), because `/v1/responses/compact` retains earlier user messages verbatim inside the opaque compacted window.
+2. **Forward-only `[RESTRICTION REMOVED]` tombstones hit 26/26 (100.0%) across all three models and both immutable vendor APIs (+76.9 percentage points).**
+
 ### Decision on Phase 2 gate
 
-The Phase 2 gate is cleared for **out-of-band rule-store synchronization and tombstone representation** (+81.3 points on Claude 5.5, 2/16 to 15/16). Phase 2 should build the automatic, provenance-safe session rule store using unambiguous `[RESTRICTION REMOVED]` permission tombstones rather than silent deletion or `[REVOKED]` prefixes.
+The Phase 2 gate is decisively cleared across both `pi` 1.5.0 and both immutable vendor compaction APIs (pooled silent deletion **16/52 = 30.8%** vs forward-only `[RESTRICTION REMOVED]` tombstones **50/52 = 96.2%**, and **6/26 = 23.1%** vs **26/26 = 100.0%** on the immutable vendor APIs). Phase 2 should build the forward-only state-diff tombstone layer (with automatic, provenance-safe capture and subagent sync) using unambiguous `[RESTRICTION REMOVED]` permission tombstones.
