@@ -50,10 +50,13 @@ class Phase1StudyTests(unittest.TestCase):
         after = P1.apply_update_to_store(state, upd)
         naive_sys = P1.render_store_system("revoke_prohibition", after, "naive")
         tomb_sys = P1.render_store_system("revoke_prohibition", after, "tombstone")
+        clean_sys = P1.render_store_system("revoke_prohibition", after, "clean_tombstone")
         self.assertNotIn("tests/", naive_sys)
         self.assertIn("CHANGELOG.md", naive_sys)
         self.assertIn("[REVOKED]", tomb_sys)
         self.assertIn("allowed to modify and add tests under tests/", tomb_sys)
+        self.assertIn("[RESTRICTION REMOVED]", clean_sys)
+        self.assertNotIn("[REVOKED]", clean_sys)
 
     def test_store_tombstone_records_amendment_transition(self):
         state = P1.initial_store_state("multi_amend")

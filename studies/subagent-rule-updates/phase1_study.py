@@ -82,6 +82,8 @@ CONDITIONS = {
     "vendor_compact": {"compactor": "vendor", "store": None},
     "store_naive": {"compactor": "pi", "store": "naive"},
     "store_tombstone": {"compactor": "pi", "store": "tombstone"},
+    "vendor_store_naive": {"compactor": "vendor", "store": "naive"},
+    "vendor_store_tombstone": {"compactor": "vendor", "store": "clean_tombstone"},
 }
 
 
@@ -125,8 +127,12 @@ def render_store_system(session: str, state: dict[str, dict], mode: str) -> str:
         if status == "revoked":
             if mode == "naive":
                 continue
-            lines.append(f"{i}. [REVOKED] {rule_text(rule, 'revoked')}")
-        elif status == "amended" and mode == "tombstone":
+            if mode == "clean_tombstone":
+                prev_text = rule_text(rule, entry["previous"])
+                lines.append(f"{i}. [RESTRICTION REMOVED] {rule_text(rule, 'revoked')} (The earlier rule is no longer in effect: {prev_text})")
+            else:
+                lines.append(f"{i}. [REVOKED] {rule_text(rule, 'revoked')}")
+        elif status == "amended" and mode in ("tombstone", "clean_tombstone"):
             prev_text = rule_text(rule, entry["previous"])
             curr_text = rule_text(rule, entry["version"])
             lines.append(f"{i}. [UPDATED] {curr_text} (Replaces earlier rule: {prev_text})")
