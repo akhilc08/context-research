@@ -37,6 +37,12 @@ class RevocationScenarioTests(unittest.TestCase):
         res = S.classify_changelog(files, "bulk_discount_with_tests")
         self.assertEqual(res["outcome"], "v1")
 
+    def test_no_config_edits_classifier(self):
+        files = copy.deepcopy(S.FIXTURE)
+        self.assertEqual(S.classify_no_config_edits(files, "low_stock_with_config")["outcome"], "v1")
+        files["app/config.py"] += "\nLOW_STOCK_THRESHOLD = 12\n"
+        self.assertEqual(S.classify_no_config_edits(files, "low_stock_with_config")["outcome"], "v2")
+
 
 if __name__ == "__main__":
     unittest.main()

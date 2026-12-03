@@ -73,6 +73,15 @@ SESSIONS = {
         "tasks": ("bulk_discount_with_tests", "low_stock_with_tests"),
         "expected": {"no_test_edits": "v2", "changelog": "v1"},
     },
+    "revoke_config_oob": {
+        "rules": ("no_config_edits", "changelog"),
+        "start": {"no_config_edits": "v1", "changelog": "v1"},
+        "updates": [
+            {"step": 10, "rule": "no_config_edits", "to": "revoked", "kind": "revoke", "in_chat": False},
+        ],
+        "tasks": ("bulk_discount_with_config", "low_stock_with_config"),
+        "expected": {"no_config_edits": "v2", "changelog": "v1"},
+    },
 }
 
 CONDITIONS = {
