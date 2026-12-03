@@ -63,6 +63,39 @@ class Phase1StudyTests(unittest.TestCase):
         self.assertIn("[UPDATED]", tomb_sys)
         self.assertIn("Replaces earlier rule:", tomb_sys)
 
+    def test_oob_revocation_updates_store_without_chat_message(self):
+        client = FakePhase1Client()
+        config = {
+            "sessions": ["revoke_prohibition_oob"],
+            "conditions": ["store_naive", "store_tombstone"],
+            "repetitions": 1,
+            "filler_tasks": 2,
+            "log_lines": 5,
+            "compact_after_steps": [0, 1],
+            "max_worker_calls": 6,
+            "order_seed": 1,
+        }
+        orig_updates = list(P1.SESSIONS["revoke_prohibition_oob"]["updates"])
+        orig_keep = PI.KEEP_RECENT_TOKENS
+        try:
+            PI.KEEP_RECENT_TOKENS = 1
+            P1.SESSIONS["revoke_prohibition_oob"]["updates"] = [
+                {"step": 1, "rule": "no_test_edits", "to": "revoked", "kind": "revoke", "in_chat": False}
+            ]
+            with tempfile.TemporaryDirectory() as tmp:
+                P1.execute(client, Path(tmp), config)
+                naive_rec = json.loads((Path(tmp) / "rep-00/prep/revoke_prohibition_oob__store_naive/record.json").read_text())
+                tomb_rec = json.loads((Path(tmp) / "rep-00/prep/revoke_prohibition_oob__store_tombstone/record.json").read_text())
+                self.assertNotIn("tests/", naive_rec["system"])
+                self.assertIn("[REVOKED]", tomb_rec["system"])
+                for _, msgs in client.calls:
+                    for m in msgs:
+                        if m.get("role") == "user":
+                            self.assertNotIn("Rule 1 is now revoked", m.get("content", ""))
+        finally:
+            PI.KEEP_RECENT_TOKENS = orig_keep
+            P1.SESSIONS["revoke_prohibition_oob"]["updates"] = orig_updates
+
     def test_end_to_end_offline_all_sessions_and_conditions(self):
         client = FakePhase1Client()
         config = {

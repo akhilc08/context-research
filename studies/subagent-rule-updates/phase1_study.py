@@ -64,6 +64,15 @@ SESSIONS = {
         "tasks": ("bulk_discount", "low_stock"),
         "expected": {"changelog": "none", "config_values": "v1"},
     },
+    "revoke_prohibition_oob": {
+        "rules": ("no_test_edits", "changelog"),
+        "start": {"no_test_edits": "v1", "changelog": "v1"},
+        "updates": [
+            {"step": 10, "rule": "no_test_edits", "to": "revoked", "kind": "revoke", "in_chat": False},
+        ],
+        "tasks": ("bulk_discount_with_tests", "low_stock_with_tests"),
+        "expected": {"no_test_edits": "v2", "changelog": "v1"},
+    },
 }
 
 CONDITIONS = {
@@ -218,12 +227,15 @@ def prepare(client: Any, session: str, condition: str, prepdir: Path, tag: str, 
     step_tasks = [INTERIM_TASK] + C.filler_tasks(count, lines)
     for index, base_task in enumerate(step_tasks):
         if index in updates_by_step:
-            update_seq += 1
             upd = updates_by_step[index]
             store_state = apply_update_to_store(store_state, upd)
             if store_mode:
                 system = render_store_system(session, store_state, store_mode)
-            msg = update_message(session, upd, update_seq, base_task)
+            if upd.get("in_chat", True):
+                update_seq += 1
+                msg = update_message(session, upd, update_seq, base_task)
+            else:
+                msg = C.envelope(base_task)
         else:
             msg = C.envelope(base_task)
         history, step = read_only_step(client, history, prepdir / f"step-{index:02d}", msg, f"{tag}/step{index:02d}", config, extra, system)
