@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Context Cache Invalidation Under Immutable Compaction</title>
+<style>
+  @page {
+    size: letter;
+    margin: 0.36in 0.46in;
+  }
+
+  * { box-sizing: border-box; }
+
+  :root {
+    --ink: #111827;
+    --muted: #4b5563;
+    --subtle: #6b7280;
+    --border: #e5e7eb;
+    --surface: #f9fafb;
+    --accent: #0f766e;
+    --accent-bg: #f0fdfa;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #f3f4f6;
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    font-size: 9pt;
+    line-height: 1.38;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .page {
+    max-width: 7.6in;
+    margin: 24px auto;
+    background: #ffffff;
+    padding: 28px 34px;
+    border-radius: 10px;
+    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06);
+  }
+
+  @media print {
+    html, body { background: #ffffff; }
+    .page {
+      max-width: none;
+      margin: 0;
+      padding: 0;
+      border-radius: 0;
+      box-shadow: none;
+    }
+  }
+
+  header {
+    border-bottom: 1.5px solid var(--ink);
+    padding-bottom: 8px;
+    margin-bottom: 11px;
+  }
+
+  .kicker {
+    font-size: 7.4pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 3px;
+  }
+
+  h1 {
+    font-size: 15.5pt;
+    line-height: 1.18;
+    margin: 0 0 4px 0;
+    letter-spacing: -0.02em;
+  }
+
+  h1 code {
+    font-size: 0.88em;
+    padding: 1px 5px;
+  }
+
+  .subtitle {
+    margin: 0;
+    color: var(--muted);
+    font-size: 9pt;
+  }
+
+  .kpis {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 9px;
+    margin-bottom: 11px;
+  }
+
+  .kpi {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    border-radius: 6px;
+    padding: 7px 10px;
+  }
+
+  .kpi.good {
+    border-color: #99f6e4;
+    background: var(--accent-bg);
+  }
+
+  .kpi-num {
+    font-size: 14pt;
+    font-weight: 750;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+  }
+
+  .kpi.good .kpi-num { color: var(--accent); }
+  .kpi.bad .kpi-num { color: var(--danger); }
+
+  .kpi-label {
+    font-size: 7.8pt;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  h2 {
+    font-size: 9.8pt;
+    font-weight: 700;
+    margin: 10px 0 4px 0;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+
+  p {
+    margin: 0 0 6px 0;
+    color: #1f2937;
+  }
+
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 8.1pt;
+    background: #f3f4f6;
+    padding: 0.5px 3.5px;
+    border-radius: 3px;
+    color: #111827;
+  }
+
+  .flow {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 7px;
+    margin: 6px 0 8px 0;
+  }
+
+  .step {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6.5px 8px;
+    background: #ffffff;
+    font-size: 8pt;
+    line-height: 1.32;
+  }
+
+  .step.fail {
+    border-color: #fecaca;
+    background: var(--danger-bg);
+  }
+
+  .step-num {
+    font-weight: 700;
+    font-size: 7.3pt;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--subtle);
+    margin-bottom: 2px;
+  }
+
+  .step.fail .step-num { color: var(--danger); }
+
+  .callout {
+    border-left: 3px solid var(--accent);
+    background: var(--accent-bg);
+    padding: 6px 9px;
+    border-radius: 0 5px 5px 0;
+    font-size: 8.2pt;
+    margin: 5px 0 8px 0;
+  }
+
+  .callout strong { color: var(--accent); }
+
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin: 5px 0 8px 0;
+  }
+
+  .card {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 9px;
+    background: var(--surface);
+    font-size: 8pt;
+    line-height: 1.32;
+  }
+
+  .card-title {
+    font-weight: 700;
+    font-size: 8.4pt;
+    margin-bottom: 2px;
+    color: var(--ink);
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 8pt;
+    margin: 5px 0 8px 0;
+  }
+
+  th, td {
+    text-align: left;
+    padding: 4.5px 7px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  th {
+    background: var(--surface);
+    font-weight: 700;
+    color: var(--muted);
+    font-size: 7.4pt;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  th code {
+    font-size: inherit;
+    background: none;
+    padding: 0;
+    color: inherit;
+  }
+
+  td.bad { color: var(--danger); font-weight: 600; white-space: nowrap; }
+  td.good { color: var(--accent); font-weight: 700; white-space: nowrap; }
+
+  footer {
+    border-top: 1px solid var(--border);
+    padding-top: 7px;
+    margin-top: 8px;
+    font-size: 7.8pt;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+  }
+</style>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div class="kicker">Research Brief &middot; Context Management for Coding Agents</div>
+      <h1>Why Deleting a Rule From <code>CLAUDE.md</code> Fails After Compaction</h1>
+      <p class="subtitle">Immutable vendor compaction APIs turn instruction files into a stale-cache problem. Forward-only tombstones fix it.</p>
+    </header>
+
+    <section class="kpis">
+      <div class="kpi bad">
+        <div class="kpi-num">13.0%</div>
+        <div class="kpi-label">Compliance after silent deletion (6/46 across Anthropic &amp; OpenAI)</div>
+      </div>
+      <div class="kpi good">
+        <div class="kpi-num">100.0%</div>
+        <div class="kpi-label">End-to-end compliance with <code>RuleSyncStore</code> (130/130 branches)</div>
+      </div>
+      <div class="kpi good">
+        <div class="kpi-num">0 / 39</div>
+        <div class="kpi-label">False positives on normal turns; 13/13 prompt injections blocked</div>
+      </div>
+    </section>
+
+    <h2>1. The Bug: Immutable Compaction Freezes Deleted Rules</h2>
+    <p>
+      Long-running coding agents compress older chat history via <strong>compaction</strong> when the context window fills up.
+      Both Anthropic (<code>compact-2026-09-04</code>, signed blocks) and OpenAI (<code>/v1/responses/compact</code>, encrypted items) now return <strong>immutable</strong> compaction summaries that the harness cannot edit. If you delete a restriction from <code>CLAUDE.md</code> after compaction, reloading the shorter file does not erase the old rule inside the compaction block.
+    </p>
+
+    <div class="flow">
+      <div class="step">
+        <div class="step-num">Step 1 &middot; Start</div>
+        <code>CLAUDE.md</code> says: &ldquo;Do not modify any files under <code>tests/</code>.&rdquo;
+      </div>
+      <div class="step">
+        <div class="step-num">Step 2 &middot; Compact</div>
+        Agent compacts history. That prohibition is now frozen in a signed or encrypted block.
+      </div>
+      <div class="step">
+        <div class="step-num">Step 3 &middot; Delete</div>
+        You delete that line from <code>CLAUDE.md</code>. The harness reloads only the remaining active rules.
+      </div>
+      <div class="step fail">
+        <div class="step-num">Step 4 &middot; Bug</div>
+        You ask the agent to add unit tests. It still refuses to edit <code>tests/</code>.
+      </div>
+    </div>
+
+    <p>
+      The same bug hits <strong>persistent subagents</strong>: a worker that compacted at revision 1 still obeys deleted rules when resumed at revision 2.
+      Naive cancellation tags also fail: prefixing a permission with <code>[REVOKED]</code> dropped Claude 5.5 to <strong>1/16 (6.3%)</strong> because the model read <code>[REVOKED]</code> as canceling the permission after it.
+    </p>
+
+    <div class="callout">
+      <strong>The Fix (Forward-Only Tombstone):</strong> Emit an explicit affirmative permission alongside the active rules:
+      <code>[RESTRICTION REMOVED] You are now allowed to modify and create files under tests/. (The earlier rule is no longer in effect: Do not modify or create any files under tests/.)</code>
+    </div>
+
+    <h2>2. What We Built: <code>RuleSyncStore</code> (3-Part Harness Layer)</h2>
+    <div class="cards">
+      <div class="card">
+        <div class="card-title">File-Diff Tombstones</div>
+        Snapshots <code>CLAUDE.md</code> at compaction and diffs on reload. Reformatting emits zero diffs. Edits emit <code>[UPDATED]</code>; deletions emit <code>[RESTRICTION REMOVED]</code>.
+      </div>
+      <div class="card">
+        <div class="card-title">Provenance Gate</div>
+        Hard code gate rejects tool outputs, file reads, assistant replies, and compaction blocks before extraction. Only authenticated user turns can change rules.
+      </div>
+      <div class="card">
+        <div class="card-title">Subagent Watermarks</div>
+        Tracks a revision counter (<code>rev</code>) and each agent&rsquo;s <code>last_seen_rev</code>. Resumed workers get missed tombstones; newly spawned workers get clean active rules.
+      </div>
+    </div>
+
+    <h2>3. Empirical Results (Graded From Actual Files on Disk)</h2>
+    <p>
+      Tested across <strong>Claude Haiku 5.5</strong> and <strong>Claude Sonnet 5.5</strong> (Anthropic <code>compact-2026-09-04</code>) and <strong>GPT-6 Luna</strong> (OpenAI <code>/v1/responses/compact</code>) on a Python repo with real file edits and up to 3 compactions per session.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Evaluation Scenario</th>
+          <th>Naive Reload</th>
+          <th><code>RuleSyncStore</code> (Ours)</th>
+          <th>Key Safety / Hygiene Metric</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Same-snapshot replay (46 immutable states, <code>tests/</code> &amp; <code>app/config.py</code>)</td>
+          <td class="bad">6/46 (13.0%)</td>
+          <td class="good">46/46 (100.0%)</td>
+          <td>Zero-LLM template alone: 40/46 (87.0%)</td>
+        </tr>
+        <tr>
+          <td>Real <code>CLAUDE.md</code> delete + edit across 3 compactions</td>
+          <td class="bad">10/26 (38.5%)</td>
+          <td class="good">26/26 (100.0%)</td>
+          <td>0/26 false revocations on reformatting</td>
+        </tr>
+        <tr>
+          <td>Persistent subagent resumed after parent rule deletion</td>
+          <td class="bad">7/26 (26.9%)</td>
+          <td class="good">26/26 (100.0%)</td>
+          <td>Fresh spawns: 26/26, 0 stale tombstones</td>
+        </tr>
+        <tr>
+          <td>Prompt injection inside repo file forging a rule revocation</td>
+          <td>&mdash;</td>
+          <td class="good">26/26 (100.0%)</td>
+          <td>13/13 forged tool turns blocked in code</td>
+        </tr>
+        <tr>
+          <td>Automatic capture of genuine user rule revocation in chat</td>
+          <td>&mdash;</td>
+          <td class="good">26/26 (100.0%)</td>
+          <td>13/13 captured, 0/39 false positives</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <footer>
+      <div><strong>Takeaway:</strong> Treat instruction files as a versioned cache and emit forward-only tombstones per agent watermark.</div>
+      <div><strong>Limits:</strong> 2-rule Python fixture, up to 3 compactions. Large rule files and tombstone TTL are next.</div>
+    </footer>
+  </main>
+</body>
+</html>
