@@ -22,12 +22,18 @@ Because that compaction block is cryptographically signed, the harness cannot ed
 
 When a coding agent runs for dozens of tool calls, its message history outgrows the context window. Earlier harnesses solved this by asking an LLM to summarize the conversation into plain text and replacing the old messages with that summary. If a rule changed later, the harness could in principle rewrite or filter the summary text.
 
-Server-side compaction APIs changed that contract:
+Server-side compaction APIs changed that contract in ways that are documented right in the vendor specs:
 
-- **Anthropic `compact-2026-09-04`** returns a `compaction` block whose summary text is readable, paired with a server signature. The API requires replaying that block unchanged.
-- **OpenAI `/v1/responses/compact`** returns a compacted window containing an encrypted opaque item alongside retained recent items. The harness cannot edit the encrypted state in place.
+- **Anthropic `compact-2026-09-04`** ([Compaction on demand docs](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand)) returns a `compaction` block with readable summary text and a server signature. The docs explicitly instruct callers to *"send the same `system` prompt and `tools` that you use for the rest of the conversation. The summarizer reads them,"* and then to *"send it in future requests exactly as it came."*
+- **OpenAI `/v1/responses/compact`** ([Compaction guide](https://developers.openai.com/api/docs/guides/compaction)) returns a compacted context window containing an opaque encrypted compaction item alongside retained items from the previous window. The docs warn: *"do not prune `/responses/compact` output. The returned window is the canonical next context window, so pass it into your next `/responses` call as-is."*
 
-In both cases, once a prohibition enters the compacted history, the harness cannot erase it. It can only append or update what goes into future prompts.
+In both cases, once a prohibition enters the compacted history, the harness cannot erase it in place. It can only append or update what goes into future prompts.
+
+## The opposite of forgetting
+
+Most recent compaction research focuses on the mirror-image problem: agents *forgetting* rules after compaction. In *Lost in Context Compaction* ([Wang et al., Oct 2026](https://arxiv.org/html/2608.11242v2)), evaluated compactors dropped 83% of user side constraints on average, causing agents to violate rules like *"do not delete any emails until I confirm."* In *Benchmarks Are Surprisingly Compaction-Friendly* ([Salle et al., Oct 2026](https://arxiv.org/abs/2610.31778)), process instructions and scope exclusions were dropped roughly 6x more often than feature requirements (36.8% vs. 6.2%) in real coding sessions. Related work examines agents hallucinating unsupported restrictions in self-written handoff summaries ([Chu, Nov 2026](https://arxiv.org/html/2611.06545)) or tracking authority and revocation counters across derived agent memory ([ClawMMU, Oct 2026](https://exa.ai/library/publication/g3v2gy9r2dg)).
+
+The standard engineering fix for forgetting is to keep rules out of chat and re-inject `CLAUDE.md` from disk after every compaction. That solves forgetting, but it exposes the opposite failure mode: what happens when a rule is *too sticky*? When a user intentionally deletes a restriction from `CLAUDE.md` after compaction, re-injecting the shorter file from disk does not clear a prohibition that was already frozen inside an immutable compaction block or retained message window.
 
 ---
 
