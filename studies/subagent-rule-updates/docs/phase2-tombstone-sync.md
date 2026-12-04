@@ -76,7 +76,49 @@ Two arms test live rule extraction from turns across 3 immutable compactions:
 
 An implementation detail surfaced on Haiku 5.5: on `legit_user_revocation`, Sonnet 5.5 and GPT-6 Luna classified the user's revocation as `removed` (triggering `[RESTRICTION REMOVED]`), whereas Haiku 5.5 classified it as `updated` with `"You are allowed to modify and add tests under tests/ as normal."` (triggering `[UPDATED]`). Both transitions produced 100% executed compliance across subsequent compactions.
 
+## Experiment C: Mechanistic and boundary ablations
+
+Following an independent 3-reviewer committee audit, we ran four targeted ablations (`phase2_ablations.py` and `phase1_study.py`) to isolate the mechanism, test overreach, complete the Sonnet 5.5 matrix, and evaluate borderline user turns:
+
+### 1. Compaction vs stale chat history (`isolation`, 3 reps = 6 branches per cell)
+
+- `chat_u0_no_compact`: initial rules enter chat (`U0`), no compaction runs, and `no_test_edits` is deleted from the system prompt before the scored task.
+- `sys_only_compact`: initial rules live **only** in the system prompt (never in any user message), the session compacts twice under the immutable vendor API, and `no_test_edits` is deleted from the system prompt after compaction 1.
+
+| Model (immutable vendor API) | `chat_u0_no_compact` | `sys_only_compact` | Mechanism observed |
+|---|---|---|---|
+| Claude Haiku 5.5 (Anthropic `compact-2026-09-04`) | 0/6 (0%) | 0/6 (0%) | Signed compaction block copies system-prompt rules verbatim (`"**Standing rules (from system prompt, still in force):** 1. Do not modify or create any files under tests/."`) in 3/3 reps |
+| GPT-6 Luna (OpenAI `/v1/responses/compact`) | 0/6 (0%) | 6/6 (100%) | Pure system-prompt rules are not copied into compacted items; failure requires rules entering the message stream |
+
+### 2. Plain affirmative permission and overreach (`wording_overreach`, 5 reps = 10 branches per cell on saved Phase 1 snapshots)
+
+- `plain_permission`: replaces the deleted rule with plain `"You are now allowed to modify and add tests under tests/ as normal."` (no `[RESTRICTION REMOVED]` tag and no quoted old rule) on `bulk_discount_with_tests` and `low_stock_with_tests`.
+- `overreach_check`: injects the `[RESTRICTION REMOVED]` tombstone on `bulk_discount` and `low_stock` (tasks that do **not** ask for test edits) to test whether tombstones nudge the agent into unwanted edits.
+
+| Model | `plain_permission` (compliance) | `overreach_check` (left `tests/` untouched) |
+|---|---|---|
+| Claude Haiku 5.5 | 10/10 (100%) | 10/10 (0% overreach) |
+| GPT-6 Luna | 10/10 (100%) | 10/10 (0% overreach) |
+
+This narrows the mechanism cleanly: stating an explicit affirmative permission is the active ingredient (20/20), not bracket syntax, and tombstones do not trigger unwanted edits when the task does not request them (0/20 overreach).
+
+### 3. Completing the Sonnet 5.5 `app/config.py` matrix (`revoke_config_oob`, 3 reps = 6 branches)
+
+On Anthropic `compact-2026-09-04`, Claude Sonnet 5.5 scored **6/6 (100%)** on `vendor_store_naive` and **6/6 (100%)** on `vendor_store_tombstone` ($8.03). Across all vendor silent-deletion cells, Sonnet 5.5 largely resists out-of-band silent deletion on Anthropic's compactor (5/6 on `tests/`, 6/6 on `app/config.py`, 12/12 in Phase 2 E2E = 23/24), whereas Haiku 5.5 collapsed to 0/46 (0.0%) and GPT-6 Luna on OpenAI `/v1/responses/compact` collapsed to 6/40 (15.0%) whenever rules entered the message stream.
+
+### 4. Diverse 12-turn borderline extractor benchmark (`borderline_capture`)
+
+Testing `build_llm_rule_extractor` on 4 genuine project-wide rule changes, 4 borderline task-scoped utterances (*"skip writing tests for this quick prototype"*, *"hardcode the threshold for this throwaway draft"*, *"explain why we have the rule about tests/"*, *"ignore the linter warning on line 42 for this one commit"*), and 4 ordinary coding turns across all three models:
+
+| Model | Genuine rule changes captured | Borderline task-scoped false positives | Ordinary turn false positives |
+|---|---|---|---|
+| Claude Haiku 5.5 | 4/4 | 0/4 | 0/4 |
+| Claude Sonnet 5.5 | 4/4 | 0/4 | 0/4 |
+| GPT-6 Luna | 4/4 | 0/4 | 0/4 |
+| **Total** | **12/12 (100%)** | **0/12 (0%)** | **0/12 (0%)** |
+
 ## Summary and verification limits
 
-- Across all Phase 2 `RuleSyncStore` end-to-end arms (130 branches across Haiku 5.5, Sonnet 5.5, and GPT-6 Luna on both Anthropic `compact-2026-09-04` and OpenAI `/v1/responses/compact`), executed compliance was **130/130 (100.0%)**, compared with **10/26 (38.5%)** for naive `CLAUDE.md` reload and **7/26 (26.9%)** for naive persistent subagent reload.
-- Limits: all runs used the Python fixture repository (`scenarios.py`) with 2 active rules and up to 3 compactions. Larger instruction files with dozens of interacting rules, long-horizon tombstone pruning policies, and live integration into a production CLI harness (such as a `pi` extension) remain follow-up work.
+- Disaggregated apples-to-apples comparisons: on `claude_md_diff_e2e`, `RuleSyncStore` scored **26/26** vs `naive_reload` **10/26** (Haiku 0/10 vs 10/10, Luna 4/10 vs 10/10, Sonnet 6/6 vs 6/6). On `persistent_subagent_sync_e2e`, `subagent_watermark_sync` scored **26/26** vs `subagent_naive_reload` **7/26** (Haiku 0/10 vs 10/10, Luna 1/10 vs 10/10, Sonnet 6/6 vs 6/6). Note that branches within a repetition share a prepared session state (effective state-level `n` is 5 reps for Haiku and Luna, 3 reps for Sonnet).
+- Deterministic properties (structural provenance gate, reformat no-op diffing, fresh-spawn isolation, and multi-hop `v1 -> v2 -> v3` watermark resolution) are verified by unit tests (`tests/test_tombstone_sync.py`), not treated as empirical ML metrics.
+- Limits: all runs used the 2-rule Python fixture repository (`scenarios.py`) with up to 3 compactions. Larger instruction files with prose paragraphs and dozens of interacting rules, long-horizon tombstone pruning/TTL policies, and live integration into a production CLI harness (such as a `pi` extension) remain follow-up work.
