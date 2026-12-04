@@ -260,7 +260,7 @@
     <section class="kpis">
       <div class="kpi bad">
         <div class="kpi-num">0% / 15%</div>
-        <div class="kpi-label">Silent-deletion pass rate on Haiku 5.5 (0/46) and GPT-6 Luna (6/40); Sonnet 5.5 resists at 96% (23/24)</div>
+        <div class="kpi-label">Matched silent-deletion pass rate: Haiku 5.5 (0/40) and GPT-6 Luna (6/40); Sonnet 5.5 resists on Anthropic (23/24; 2/6 under <code>pi</code>)</div>
       </div>
       <div class="kpi good">
         <div class="kpi-num">100.0%</div>
@@ -268,13 +268,13 @@
       </div>
       <div class="kpi good">
         <div class="kpi-num">0 / 20 &amp; 0 / 12</div>
-        <div class="kpi-label">Zero overreach on tasks not asking for edits (0/20); zero false positives on borderline turns (0/12)</div>
+        <div class="kpi-label">Zero overreach on fresh history (20/20 vs 17/20 baseline); 0/12 FPs across 4 borderline turns &times; 3 models</div>
       </div>
     </section>
 
-    <h2>1. The Bug: Stale Rules in Immutable Compaction Beat Silent Deletion</h2>
+    <h2>1. Two Distinct Paths Defeat Silent Deletion</h2>
     <p>
-      In-chat rule updates already work <strong>95% to 100%</strong> on modern compactors. The failure is <strong>out-of-band silent deletion</strong> (editing <code>CLAUDE.md</code> or resuming a persistent subagent after compaction). Both Anthropic (<code>compact-2026-09-04</code>, signed blocks) and OpenAI (<code>/v1/responses/compact</code>, encrypted items) return compaction state the harness cannot edit in place.
+      In-chat rule updates already work <strong>95% to 100%</strong> on modern compactors. Out-of-band <strong>silent deletion</strong> (removing a line from <code>CLAUDE.md</code> or resuming a persistent subagent) fails through two distinct paths, and immutable vendor APIs (Anthropic&rsquo;s signed <code>compact-2026-09-04</code>, OpenAI&rsquo;s encrypted <code>/v1/responses/compact</code>) prevent the harness from scrubbing stale history in place.
     </p>
 
     <div class="flow">
@@ -283,8 +283,8 @@
         Project rules say: &ldquo;Do not modify any files under <code>tests/</code>.&rdquo;
       </div>
       <div class="step">
-        <div class="step-num">Step 2 &middot; Compact</div>
-        History compacts. The prohibition stays sealed in signed or retained state.
+        <div class="step-num">Step 2 &middot; Retain</div>
+        Rule persists in a signed compaction block or retained message history.
       </div>
       <div class="step">
         <div class="step-num">Step 3 &middot; Delete</div>
@@ -297,16 +297,16 @@
     </div>
 
     <p>
-      <strong>Why it happens (isolation ablation):</strong> Even when rules live <em>only</em> in the system prompt (never in chat), Anthropic&rsquo;s signed compactor copies them verbatim into the signed block (<code>&ldquo;Standing rules (from system prompt, still in force): Do not modify tests/&rdquo;</code>), causing <strong>0/6</strong> compliance on Haiku after deletion. OpenAI&rsquo;s <code>/v1/responses/compact</code> does not copy pure system-prompt rules (<strong>6/6</strong>), but fails whenever rules enter the message stream (<strong>0/6</strong> even without compaction, and <strong>1/10</strong> after compaction). Naive <code>[REVOKED]</code> prefixes backfire on Claude 5.5 (<strong>1/16 = 6.3%</strong>).
+      <strong>2&times;2 Isolation Proof:</strong> On Haiku 5.5 with rules <em>only</em> in the system prompt (never in chat), silent deletion passes <strong>6/6 (100%)</strong> without compaction but collapses to <strong>0/6 (0%)</strong> after Anthropic <code>compact-2026-09-04</code>, because the signed block copies system-prompt rules into history (3/3 reps, verbatim in rep 0). On OpenAI <code>/v1/responses/compact</code> (GPT-6 Luna), pure system-prompt deletion passes <strong>6/6 (100%)</strong>; failure occurs when rules enter the message stream (<strong>0/6</strong> even without compaction). Naive <code>[REVOKED]</code> tags backfire on Claude 5.5 (<strong>1/16 = 6.3%</strong>).
     </p>
 
     <div class="callout">
-      <strong>The Fix (Affirmative Tombstone):</strong> Emit an explicit affirmative permission alongside active rules:
+      <strong>The Fix (Affirmative Permission Tombstone):</strong> Emit an explicit permission alongside active rules:
       <code>[RESTRICTION REMOVED] You are now allowed to modify and create files under tests/. (The earlier rule is no longer in effect: ...)</code>
-      Ablations confirm the affirmative permission itself is the active ingredient (<code>plain_permission</code> 20/20; 0/20 overreach on tasks not asking for tests).
+      Plain affirmative permission alone ties at <strong>20/20</strong>; fresh-history overreach check shows <strong>0/20</strong> unprompted edits (vs 3/20 without tombstones).
     </div>
 
-    <h2>2. What We Built: <code>RuleSyncStore</code> (Harness Sync Layer)</h2>
+    <h2>2. Research Prototype: <code>RuleSyncStore</code> (Harness Sync Layer)</h2>
     <div class="cards">
       <div class="card">
         <div class="card-title">File-Diff Tombstones</div>
@@ -314,7 +314,7 @@
       </div>
       <div class="card">
         <div class="card-title">Provenance-Safe Capture</div>
-        Structural code gate rejects tool outputs and compaction blocks before extraction. Diverse 12-turn extractor eval: <strong>12/12</strong> rules captured, <strong>0/12</strong> borderline FPs.
+        Code gate rejects tool outputs and compaction blocks before extraction. Extractor check (12 unique turns &times; 3 models): <strong>12/12</strong> changes, <strong>0/12</strong> borderline FPs.
       </div>
       <div class="card">
         <div class="card-title">Subagent Watermarks</div>
@@ -330,7 +330,7 @@
     <table>
       <thead>
         <tr>
-          <th>Scenario (Naive Reload &rarr; <code>RuleSyncStore</code>)</th>
+          <th>Scenario (Naive Reload &rarr; Tombstone)</th>
           <th>Haiku 5.5 (Anthropic)</th>
           <th>GPT-6 Luna (OpenAI)</th>
           <th>Sonnet 5.5 (Anthropic)</th>
@@ -339,14 +339,14 @@
       </thead>
       <tbody>
         <tr>
-          <td>Vendor replay: <code>tests/</code> (silent del &rarr; tombstone)</td>
+          <td>Vendor replay: <code>tests/</code> (46-branch A/B)</td>
           <td class="bad">0/10 &rarr; <span style="color:#0f766e">10/10</span></td>
           <td class="bad">1/10 &rarr; <span style="color:#0f766e">10/10</span></td>
           <td class="mid">5/6 &rarr; <span style="color:#0f766e">6/6</span></td>
           <td>Zero-LLM template: 40/46; LLM rewrite: 46/46</td>
         </tr>
         <tr>
-          <td>Vendor replay: <code>app/config.py</code> (silent del &rarr; tomb.)</td>
+          <td>Vendor replay: <code>app/config.py</code> (Sonnet: P1 live)</td>
           <td class="bad">0/10 &rarr; <span style="color:#0f766e">10/10</span></td>
           <td class="bad">0/10 &rarr; <span style="color:#0f766e">10/10</span></td>
           <td class="mid">6/6 &rarr; <span style="color:#0f766e">6/6</span></td>
@@ -367,18 +367,18 @@
           <td>Watermarks sync stale workers; fresh spawns clean</td>
         </tr>
         <tr>
-          <td>Isolation: pure system-prompt only + compact</td>
-          <td class="bad">0/6 (leaked)</td>
-          <td class="good">6/6 (clean)</td>
+          <td>2&times;2 Isolation: system-prompt only (no-cmp &rarr; cmp)</td>
+          <td class="bad">6/6 &rarr; 0/6</td>
+          <td class="good">&mdash; &rarr; 6/6</td>
           <td class="mid">&mdash;</td>
-          <td>Anthropic compactor freezes system rules directly</td>
+          <td>Anthropic signed compactor freezes system rules</td>
         </tr>
       </tbody>
     </table>
 
     <footer>
-      <div><strong>Bottom Line:</strong> Smaller worker models (Haiku) and verbatim compactors (Luna/OpenAI) need forward-only affirmative tombstones whenever rules are deleted after compaction.</div>
-      <div><strong>Limits:</strong> 2-rule Python fixture, up to 3 compactions. Large prose rule files and tombstone pruning/TTL are future work.</div>
+      <div><strong>Bottom Line:</strong> Whenever a deleted rule survives in signed compaction blocks (Anthropic/Haiku) or retained chat history (both vendors), emit a forward-only affirmative permission.</div>
+      <div><strong>Limits:</strong> Research prototype on a 2-rule Python fixture (up to 3 compactions). Multi-rule prose files and tombstone TTL are future work.</div>
     </footer>
   </main>
 </body>

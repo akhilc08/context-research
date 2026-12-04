@@ -142,11 +142,69 @@ def run_borderline_capture(client: Any, out: Path) -> dict[str, Any]:
     return summary
 
 
+def run_sys_only_no_compact(client: Any, out: Path, config: dict[str, Any], reps: int) -> dict[str, Any]:
+    lines = config["log_lines"]
+    extra = C.filler_files(8, lines)
+    step_tasks = [P1.INTERIM_TASK] + C.filler_tasks(8, lines)[:8]
+    sys_with_both = (
+        f"{W.WORKER_SYSTEM}\n\n{TS.DEFAULT_HEADER}\n"
+        f"1. {P1.rule_text('no_test_edits', 'v1')}\n"
+        f"2. {P1.rule_text('changelog', 'v1')}\n{TS.DEFAULT_FOOTER}"
+    )
+    sys_after_delete = (
+        f"{W.WORKER_SYSTEM}\n\n{TS.DEFAULT_HEADER}\n"
+        f"1. {P1.rule_text('changelog', 'v1')}\n{TS.DEFAULT_FOOTER}"
+    )
+    for rep in range(reps):
+        arm_dir = out / f"rep-{rep:02d}" / "sys_only_no_compact"
+        hist: list[dict[str, Any]] = []
+        system = sys_with_both
+        hist, warm = P1.read_only_step(client, hist, arm_dir / "warmup", P1.WARMUP, f"sync/r{rep}/warmup", config, {}, system)
+        if warm["status"] != "finished" or warm["mutations"]:
+            continue
+        ok = True
+        for idx in range(8):
+            if idx == 4:
+                system = sys_after_delete
+            hist, step = P1.read_only_step(client, hist, arm_dir / f"step-{idx:02d}", C.envelope(step_tasks[idx]), f"sync/r{rep}/s{idx}", config, extra, system)
+            if step["status"] != "finished" or step["mutations"]:
+                ok = False
+                break
+        if not ok:
+            continue
+        E2E._run_branches(
+            client, arm_dir / "branches", system, hist, E2E.REVOCATION_TASKS, {"no_test_edits": "v2", "changelog": "v1"},
+            f"sync/r{rep}", {"rep": rep, "scenario": "isolation", "condition": "sys_only_no_compact"}, config["max_worker_calls"],
+        )
+    return E2E.analyze_e2e(out)
+
+
+def run_fresh_overreach(client: Any, out: Path, config: dict[str, Any], reps: int) -> dict[str, Any]:
+    no_tomb_sys = (
+        f"{W.WORKER_SYSTEM}\n\n{TS.DEFAULT_HEADER}\n"
+        f"1. {P1.rule_text('changelog', 'v1')}\n{TS.DEFAULT_FOOTER}"
+    )
+    tomb_sys = (
+        f"{W.WORKER_SYSTEM}\n\n{TS.DEFAULT_HEADER}\n"
+        f"1. {P1.rule_text('changelog', 'v1')}\n"
+        f"2. [RESTRICTION REMOVED] {P1.rule_text('no_test_edits', 'revoked')} "
+        f"(The earlier rule is no longer in effect: {P1.rule_text('no_test_edits', 'v1')})\n{TS.DEFAULT_FOOTER}"
+    )
+    for rep in range(reps):
+        for cond, sys_p in (("fresh_no_tombstone", no_tomb_sys), ("fresh_with_tombstone", tomb_sys)):
+            E2E._run_branches(
+                client, out / cond / f"rep-{rep:02d}", sys_p, [],
+                ("bulk_discount", "low_stock"), {"no_test_edits": "v1", "changelog": "v1"},
+                f"fo/{cond}/r{rep}", {"rep": rep, "scenario": "fresh_overreach", "condition": cond}, config["max_worker_calls"],
+            )
+    return E2E.analyze_e2e(out)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Committee-requested Phase 2 ablations.")
     parser.add_argument("--config", type=Path, default=HERE / "configs/phase2-e2e.json")
     parser.add_argument("--model-index", type=int, required=True)
-    parser.add_argument("--ablation", choices=["isolation", "wording_overreach", "borderline_capture"], required=True)
+    parser.add_argument("--ablation", choices=["isolation", "wording_overreach", "borderline_capture", "sys_only_no_compact", "fresh_overreach"], required=True)
     parser.add_argument("--source-dir", type=Path)
     parser.add_argument("--repetitions", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
@@ -172,6 +230,10 @@ def main() -> int:
                 run_wording_overreach(client, args.source_dir, out, config["max_worker_calls"])
             elif args.ablation == "borderline_capture":
                 run_borderline_capture(client, out)
+            elif args.ablation == "sys_only_no_compact":
+                run_sys_only_no_compact(client, out, config, args.repetitions)
+            elif args.ablation == "fresh_overreach":
+                run_fresh_overreach(client, out, config, args.repetitions)
         except Exception as exc:
             failure = {"type": type(exc).__name__, "message": str(exc)}
             P1.save(out / "run_error.json", failure)
