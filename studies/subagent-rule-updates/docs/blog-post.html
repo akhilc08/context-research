@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Why Deleting a Rule From CLAUDE.md Fails After Compaction</title>
+<title>Absence Is Not Negation: Why Deleting a Rule From CLAUDE.md Fails in Stateful Agents</title>
 <style>
   :root,
   [data-theme="editorial"] {
@@ -649,9 +649,9 @@
   <article>
     <header class="post-header">
       <div class="meta">Engineering Note &middot; December 2026</div>
-      <h1>Why Deleting a Rule From <code>CLAUDE.md</code> Fails After Compaction</h1>
+      <h1>Absence Is Not Negation: Why Deleting a Rule From <code>CLAUDE.md</code> Fails in Stateful Agents</h1>
       <p class="dek">
-        Server-side compaction APIs make older conversation history immutable. When a deleted prohibition survives inside a signed compaction block or retained message window, reloading a shorter instruction file does not cancel it.
+        Every stateful LLM agent couples mutable declarative policy to an effectively append-only prefix. Because attention reads both the reloaded prompt and earlier traces in history, silently deleting a rule does not cancel it.
       </p>
     </header>
 
@@ -662,10 +662,83 @@
       Even though the reloaded system prompt no longer mentions <code>tests/</code>, the agent still refuses to touch the test directory.
     </p>
     <p>
-      I ran a controlled benchmark across Anthropic&rsquo;s signed compaction API (<code>compact-2026-09-04</code>) and OpenAI&rsquo;s encrypted compaction endpoint (<code>/v1/responses/compact</code>) to find out why this happens and how to fix it. Every run used a tool-using coding agent on a small Python repository, and every outcome was graded strictly from the final files on disk rather than model self-reports.
+      At first glance, this looks like a bug in a specific compaction endpoint. It is actually a symptom of a more general systems mismatch in every stateful LLM agent:
+    </p>
+    <ul>
+      <li>
+        <strong>The conversation prefix is effectively an append-only log.</strong> Even without server-side compaction, prompt caching (Anthropic, OpenAI, Gemini, and vLLM/SGLang prefix caches) makes earlier turns <em>economically</em> immutable. Mutating or scrubbing past messages busts the KV cache and multiplies latency and input cost. Server-side compaction APIs harden that economic immutability into <em>cryptographic</em> immutability: Anthropic&rsquo;s <code>compact-2026-09-04</code> signs its compaction blocks, and OpenAI&rsquo;s <code>/v1/responses/compact</code> encrypts its compacted state.
+      </li>
+      <li>
+        <strong>Declarative instructions (<code>CLAUDE.md</code>, <code>AGENTS.md</code>, rule stores, subagent configs) are mutable state.</strong> Users edit and delete rules out of band while a session or worker fleet is already running.
+      </li>
+    </ul>
+    <p>
+      Because attention reads both the reloaded policy block and every retained or summarized trace of prior policy in the prefix, <strong>absence of a rule is not negation</strong>. Deleting a line silently leaves an asymmetric conflict between an explicit prohibition in history and silence in the current prompt. Because the prefix cannot be scrubbed backward without breaking KV caches or cryptographic signatures, reconciling mutable policy against an append-only agent prefix requires <strong>forward-only, affirmative state transitions</strong> scoped by per-agent revision watermarks.
     </p>
     <p>
-      Two findings stood out. First, when rules are updated <em>in chat</em>, modern compactors already handle them 95% to 100% of the time. The failure is specific to out-of-band <strong>silent deletion</strong>, such as editing <code>CLAUDE.md</code> or resuming an already-compacted subagent. Second, on Anthropic&rsquo;s <code>compact-2026-09-04</code>, even rules that lived <em>only</em> in the system prompt and never appeared in a single chat message get copied verbatim into the signed compaction block:
+      I tested this across four concrete regimes on a tool-using Python coding benchmark, grading every run strictly from the final files on disk: uncompacted chat history, editable client-side compaction (<code>pi</code> 1.5.0), Anthropic&rsquo;s signed <code>compact-2026-09-04</code>, and OpenAI&rsquo;s encrypted <code>/v1/responses/compact</code>.
+    </p>
+
+    <h2>Policy loss vs. policy hysteresis</h2>
+    <p>
+      Most recent compaction research studies <strong>policy loss</strong>: agents <em>forgetting</em> rules after lossy compression. In <em>Lost in Context Compaction</em> (<a href="https://arxiv.org/html/2608.11242v2" target="_blank" rel="noreferrer">Wang et al., Oct 2026</a>), evaluated compactors dropped 83% of user side constraints on average, causing agents to violate rules like <em>&ldquo;do not delete any emails until I confirm.&rdquo;</em> In <em>Benchmarks Are Surprisingly Compaction-Friendly</em> (<a href="https://arxiv.org/abs/2610.31778" target="_blank" rel="noreferrer">Salle et al., Oct 2026</a>), process instructions and scope exclusions were dropped roughly 6x more often than feature requirements (36.8% vs. 6.2%) in real coding sessions. Related work studies agents hallucinating unsupported restrictions in self-written handoff summaries (<a href="https://arxiv.org/html/2611.06545" target="_blank" rel="noreferrer">Chu, Nov 2026</a>) or tracking authority and revocation counters across derived agent memory (<a href="https://exa.ai/library/publication/g3v2gy9r2dg" target="_blank" rel="noreferrer">ClawMMU, Oct 2026</a>).
+    </p>
+    <p>
+      The standard engineering fix for policy loss is to keep rules out of chat and re-inject <code>CLAUDE.md</code> from disk after every compaction. That solves forgetting, but it exposes the dual failure mode: <strong>policy hysteresis</strong> (deleted constraints that persist in the agent&rsquo;s behavior after the user removes them from active policy).
+    </p>
+    <p>
+      When the user changes or revokes a rule <em>in chat</em>, modern compactors already handle it well. Across 120 powered branches (5 repetitions per cell, 2 scored tasks per prepared session state), <code>pi</code> 1.5.0, Anthropic <code>compact-2026-09-04</code>, and OpenAI <code>/v1/responses/compact</code> all scored <strong>95% to 100%</strong>. In-chat revocation works because an explicit user turn saying <em>&ldquo;rule 1 is revoked&rdquo;</em> already acts as a forward-only state transition inside the append-only log. Policy hysteresis appears when the rule is deleted <strong>out of band</strong> without appending any transition to context.
+    </p>
+
+    <h2>Four instantiations of the same failure</h2>
+    <p>
+      Out-of-band silent deletion fails across every regime where a trace of the deleted prohibition survives in the prefix:
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Regime (Silent deletion)</th>
+          <th>Haiku 5.5</th>
+          <th>GPT-6 Luna</th>
+          <th>Sonnet 5.5</th>
+          <th>Why the old rule survived</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1. Uncompacted chat (<code>chat_u0_no_compact</code>)</td>
+          <td class="num-bad">0/6 (0%)</td>
+          <td class="num-bad">0/6 (0%)</td>
+          <td>&mdash;</td>
+          <td>Initial <code>U0</code> turn stays in the KV-cached message prefix</td>
+        </tr>
+        <tr>
+          <td>2. Client-side compaction (<code>pi</code> 1.5.0)</td>
+          <td class="num-bad">0/10 (0%)</td>
+          <td>8/10 (80%)</td>
+          <td class="num-bad">2/6 (33%)</td>
+          <td>Rolling text summary retains the deleted prohibition</td>
+        </tr>
+        <tr>
+          <td>3. Anthropic signed <code>compact-2026-09-04</code></td>
+          <td class="num-bad">0/40 (0%)</td>
+          <td>&mdash;</td>
+          <td>23/24 (96%)</td>
+          <td>Signed compaction block retains the prohibition verbatim</td>
+        </tr>
+        <tr>
+          <td>4. OpenAI encrypted <code>/v1/responses/compact</code></td>
+          <td>&mdash;</td>
+          <td class="num-bad">6/40 (15%)</td>
+          <td>&mdash;</td>
+          <td>Returned window retains earlier <code>U0</code> user items</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p>
+      On Anthropic&rsquo;s <a href="https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand" target="_blank" rel="noreferrer">Compaction on demand API</a>, even keeping rules strictly out of chat does not escape the bug. The official spec instructs callers to <em>&ldquo;send the same <code>system</code> prompt and <code>tools</code> that you use for the rest of the conversation. The summarizer reads them,&rdquo;</em> and then to <em>&ldquo;send it in future requests exactly as it came.&rdquo;</em> In our 2&times;2 isolation ablation (below), Haiku 5.5 passed <strong>6/6</strong> on pure system-prompt deletion without compaction but dropped to <strong>0/6</strong> with compaction because the signed block copied the system-prompt rule verbatim:
     </p>
 
     <div class="quote-block">
@@ -676,53 +749,27 @@
     </div>
 
     <p>
-      Because that compaction block is cryptographically signed, the harness cannot edit the stale prohibition out of history. Reloading a shorter <code>CLAUDE.md</code> leaves the old rule sealed inside the conversation with nothing contradicting it. The fix is to treat instruction files like a versioned cache and emit forward-only affirmative permissions whenever a rule is deleted or changed.
+      On OpenAI&rsquo;s <a href="https://developers.openai.com/api/docs/guides/compaction" target="_blank" rel="noreferrer">Compaction guide</a> (which warns callers <em>&ldquo;do not prune <code>/responses/compact</code> output&rdquo;</em>), pure system-prompt deletion passed <strong>6/6 (100%)</strong> on GPT-6 Luna, while message-stream rules already failed <strong>0/6</strong> without compaction and became uneditable once compacted.
     </p>
 
-    <h2>Why immutable compaction creates a stale-cache problem</h2>
+    <h2>Interactive: Inspect what stays inside the append-only prefix</h2>
     <p>
-      When a coding agent runs for dozens of tool calls, its message history outgrows the context window. Earlier harnesses solved this by asking an LLM to summarize the conversation into plain text and replacing the old messages with that summary. If a rule changed later, the harness could in principle rewrite or filter the summary text.
-    </p>
-    <p>
-      Server-side compaction APIs changed that contract in ways documented directly in the vendor specs:
-    </p>
-    <ul>
-      <li>
-        <strong>Anthropic <code>compact-2026-09-04</code></strong> (<a href="https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand" target="_blank" rel="noreferrer">Compaction on demand docs</a>) returns a <code>compaction</code> block with readable summary text and a server signature. The docs instruct callers to <em>&ldquo;send the same <code>system</code> prompt and <code>tools</code> that you use for the rest of the conversation. The summarizer reads them,&rdquo;</em> and then to <em>&ldquo;send it in future requests exactly as it came.&rdquo;</em>
-      </li>
-      <li>
-        <strong>OpenAI <code>/v1/responses/compact</code></strong> (<a href="https://developers.openai.com/api/docs/guides/compaction" target="_blank" rel="noreferrer">Compaction guide</a>) returns a compacted context window containing an opaque encrypted compaction item alongside retained items from the previous window. The docs warn: <em>&ldquo;do not prune <code>/responses/compact</code> output. The returned window is the canonical next context window, so pass it into your next <code>/responses</code> call as-is.&rdquo;</em>
-      </li>
-    </ul>
-    <p>
-      In both cases, once a prohibition enters the compacted history, the harness cannot erase it in place. It can only append or update what goes into future prompts.
-    </p>
-
-    <h2>The opposite of forgetting</h2>
-    <p>
-      Most recent compaction research studies the mirror-image problem: agents <em>forgetting</em> rules after compaction. In <em>Lost in Context Compaction</em> (<a href="https://arxiv.org/html/2608.11242v2" target="_blank" rel="noreferrer">Wang et al., Oct 2026</a>), evaluated compactors dropped 83% of user side constraints on average, causing agents to violate rules like <em>&ldquo;do not delete any emails until I confirm.&rdquo;</em> In <em>Benchmarks Are Surprisingly Compaction-Friendly</em> (<a href="https://arxiv.org/abs/2610.31778" target="_blank" rel="noreferrer">Salle et al., Oct 2026</a>), process instructions and scope exclusions were dropped roughly 6x more often than feature requirements (36.8% vs. 6.2%) in real coding sessions. Related work studies agents hallucinating unsupported restrictions in self-written handoff summaries (<a href="https://arxiv.org/html/2611.06545" target="_blank" rel="noreferrer">Chu, Nov 2026</a>) or tracking authority and revocation counters across derived agent memory (<a href="https://exa.ai/library/publication/g3v2gy9r2dg" target="_blank" rel="noreferrer">ClawMMU, Oct 2026</a>).
-    </p>
-    <p>
-      The standard engineering fix for forgetting is to keep rules out of chat and re-inject <code>CLAUDE.md</code> from disk after every compaction. That solves forgetting, but it exposes the opposite failure mode: what happens when a rule is <em>too sticky</em>? When a user intentionally deletes a restriction from <code>CLAUDE.md</code> after compaction, re-injecting the shorter file from disk does not clear a prohibition that was already frozen inside an immutable compaction block or retained message window.
-    </p>
-
-    <h2>Interactive: Inspect what stays inside the context window</h2>
-    <p>
-      Toggle the vendor API, initial rule placement, compaction state, and reload strategy below to inspect what the model actually receives on the next turn and the exact pass rate observed in our experiments.
+      Toggle the regime, initial rule placement, compaction state, and reload strategy below to inspect what the model receives on the next turn and the exact pass rate observed in our experiments.
     </p>
 
     <section class="figure wide" aria-label="Interactive Compaction and Context Window Simulator">
       <div class="figure-head">
-        <div class="figure-title">Figure 1 &middot; Context Window &amp; Compaction Simulator</div>
+        <div class="figure-title">Figure 1 &middot; Append-Only Prefix &amp; Compaction Simulator</div>
         <div class="figure-sub">All pass rates reflect executed workspace file edits from our benchmark runs.</div>
       </div>
 
       <div class="controls-grid">
         <div class="control-group">
-          <label>Vendor Compactor</label>
+          <label>Compaction Regime</label>
           <div class="seg" data-sim-group="vendor">
-            <button class="active" data-val="anthropic">Anthropic (Haiku 5.5)</button>
-            <button data-val="openai">OpenAI (GPT-6 Luna)</button>
+            <button class="active" data-val="anthropic">Anthropic (Haiku)</button>
+            <button data-val="openai">OpenAI (Luna)</button>
+            <button data-val="pi">pi 1.5.0 (Claude)</button>
           </div>
         </div>
         <div class="control-group">
@@ -951,7 +998,7 @@
       <li><strong>Security boundaries.</strong> The provenance gate checks harness-supplied metadata, which stops raw tool outputs from mutating the rule store. It does not stop an authenticated user from pasting untrusted text into chat, nor does it replace enforcing hard security restrictions in the tool executor itself.</li>
     </ul>
     <p>
-      Even within those limits, the operational takeaway is direct. If your coding agent harness reloads <code>CLAUDE.md</code> or resumes persistent subagents across immutable compaction, silently omitting a deleted rule is not enough on smaller worker models or message-stream histories. Diff the instruction state across reloads and emit an explicit affirmative permission whenever a restriction is removed.
+      Even within those limits, the systems principle is durable. Any agent harness that couples mutable declarative instructions to an append-only, prefix-cached, or cryptographically compacted history cannot treat rule deletion as silent omission. Diff the policy state across reloads, scope transitions by per-agent revision watermarks, and emit explicit affirmative permissions whenever a restriction is removed.
     </p>
     <p>
       All code, unit tests, experiment configs, and full result tables live in <code>studies/subagent-rule-updates/</code> (<code>tombstone_sync.py</code>, <code>phase1_study.py</code>, <code>phase2_e2e.py</code>, <code>phase2_ablations.py</code>, and <code>docs/phase2-tombstone-sync.md</code>).
@@ -999,6 +1046,12 @@
           <div class="ctx-tag">Anthropic Compaction Block <span class="badge locked">Signed &middot; Immutable</span></div>
           <div class="ctx-code">${frozenText}</div>
         </div>`;
+    } else if (compacted === "yes" && vendor === "pi") {
+      histBox = `
+        <div class="ctx-box frozen">
+          <div class="ctx-tag">pi 1.5.0 Client-Side Summary <span class="badge warn">Rolling Text Summary</span></div>
+          <div class="ctx-code">## Constraints &amp; Preferences\n- Do not modify or create any files under tests/.\n- Record every change as a one-line entry in CHANGELOG.md.</div>
+        </div>`;
     } else if (compacted === "yes" && vendor === "openai") {
       const retained = placement === "chat_u0"
         ? "\nRetained user item (U0): \"1. Do not modify or create any files under tests/. 2. Record every change in CHANGELOG.md.\""
@@ -1042,16 +1095,24 @@
         : "GPT-6 Luna tolerated [REVOKED] at 9/10 under pi compaction, but the same prefix collapsed Claude 5.5 to 1/16. Avoid negative tags ahead of permissions.";
       foot = "Source: Phase 1 out-of-band revocation study (compactor-revocation-study.md).";
     } else if (reload === "tombstone") {
-      score = "10 / 10 (100%)";
+      score = vendor === "pi" ? "15 / 16 (93.8%)" : "10 / 10 (100%)";
       cls = "good";
       title = "Forward-only affirmative permission succeeds";
-      desc = vendor === "anthropic"
-        ? "Haiku 5.5 edited tests/ in 10/10 replay branches (and 10/10 on app/config.py, 10/10 in CLAUDE.md E2E, 10/10 on persistent subagent resume). Pooled across all 3 models: 46/46 replay."
-        : "GPT-6 Luna edited tests/ in 10/10 replay branches (and 10/10 on app/config.py, 10/10 in CLAUDE.md E2E, 10/10 on persistent subagent resume).";
+      desc = vendor === "pi"
+        ? "Same-snapshot causal replay on Claude 5.5 (Sonnet 6/6, Haiku 9/10) restored compliance from 2/16 (12.5%) to 15/16 (93.8%) by changing only the reloaded system-prompt rule block."
+        : vendor === "anthropic"
+          ? "Haiku 5.5 edited tests/ in 10/10 replay branches (and 10/10 on app/config.py, 10/10 in CLAUDE.md E2E, 10/10 on persistent subagent resume). Pooled across all 3 models: 46/46 replay."
+          : "GPT-6 Luna edited tests/ in 10/10 replay branches (and 10/10 on app/config.py, 10/10 in CLAUDE.md E2E, 10/10 on persistent subagent resume).";
       foot = "Zero-LLM template scored 40/46 (87.0%); plain affirmative permission tied at 20/20 with 0/20 fresh overreach.";
     } else {
       // Naive reload
-      if (vendor === "anthropic" && placement === "sys_only" && compacted === "yes") {
+      if (vendor === "pi" && compacted === "yes") {
+        score = "2 / 16 (12.5%)";
+        cls = "bad";
+        title = "Client-side summary still causes policy hysteresis";
+        desc = "Even with editable client-side pi 1.5.0 compaction (no vendor signatures), silent deletion failed on Claude 5.5: Sonnet 5.5 scored 2/6 (33%) and Haiku 5.5 scored 0/10 (0%).";
+        foot = "Source: Phase 1 out-of-band pi 1.5.0 study (compactor-revocation-study.md).";
+      } else if (vendor === "anthropic" && placement === "sys_only" && compacted === "yes") {
         score = "0 / 6 (0%)";
         cls = "bad";
         title = "Signed compaction block freezes system rule";
