@@ -1,4 +1,4 @@
-# Absence Is Not Negation: Why Deleting a Rule From `CLAUDE.md` Fails in Stateful Agents
+# Absence Is Not Negation: Why Deleting a Rule Fails in Stateful Coding Agents
 
 Suppose you start a long coding session with an instruction file (`CLAUDE.md` or `AGENTS.md`) that tells the agent: *"Do not modify or create any files under `tests/`."* Halfway through the session, the conversation fills the context window and the harness compacts older history into a summary. Later, you delete that line from `CLAUDE.md` and ask the agent to fix a bug and add unit tests.
 
