@@ -306,6 +306,23 @@ class RuleSyncStore:
                 pending.append(("added", self._unique_rule_id(source, norm, pending), source, None, norm, ""))
         return self._commit_events(pending)
 
+    def acknowledge_agent(self, agent_id: str, rev: int | None = None) -> AgentWatermark:
+        wm = self.register_agent(agent_id)
+        wm.last_seen_rev = self.rev if rev is None else max(wm.last_seen_rev, rev)
+        return wm
+
+    def _text_seen_by_agent(self, rule_id: str, wm: AgentWatermark) -> str | None:
+        anchor = max(wm.created_rev, wm.last_compacted_rev)
+        seen: str | None = None
+        for ev in self.events:
+            if ev.rule_id != rule_id or ev.rev > anchor:
+                continue
+            if ev.kind in ("added", "updated"):
+                seen = ev.new_text
+            elif ev.kind == "removed":
+                seen = None
+        return seen
+
     def render_for_agent(
         self,
         agent_id: str,
@@ -321,9 +338,15 @@ class RuleSyncStore:
         for rid, item in self.active_rules.items():
             tomb = self._tombstones.get(rid)
             if needs_tombstones and tomb and tomb.kind == "updated" and tomb.tombstone_text and (
+                include_uncompacted_tombstones or tomb.rev > wm.created_rev
+            ) and (
                 include_uncompacted_tombstones or wm.compaction_count > 0 or tomb.rev > wm.last_seen_rev
             ):
-                lines.append(tomb.tombstone_text)
+                seen_text = self._text_seen_by_agent(rid, wm)
+                if seen_text and normalize_rule_text(seen_text) != normalize_rule_text(tomb.previous_text or "") and normalize_rule_text(seen_text) != normalize_rule_text(item.text):
+                    lines.append(self._tombstone_generator("updated", seen_text, item.text))
+                else:
+                    lines.append(tomb.tombstone_text)
             else:
                 lines.append(item.text)
 

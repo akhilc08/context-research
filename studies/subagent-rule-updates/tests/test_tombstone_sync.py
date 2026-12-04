@@ -203,3 +203,27 @@ def test_serialization_round_trip() -> None:
     restored = TS.RuleSyncStore.from_dict(store.to_dict())
     assert restored.rev == store.rev
     assert restored.render_for_agent("main", mark_seen=False) == store.render_for_agent("main", mark_seen=False)
+
+
+def test_multi_hop_update_targets_worker_compacted_version_and_fresh_worker_skips_prespawn_update() -> None:
+    store = TS.RuleSyncStore()
+    store.sync_rule_map("file:CLAUDE.md", {"cfg": "Write config values in app/config.py."})
+    store.register_agent("worker-old")
+    store.record_compaction("worker-old")
+
+    store.sync_rule_map("file:CLAUDE.md", {"cfg": "Use app.settings.get(NAME, default)."})
+    store.sync_rule_map("file:CLAUDE.md", {"cfg": "Load settings from env.json."})
+
+    old_block = store.render_for_agent("worker-old", mark_seen=False)
+    assert "[UPDATED] Load settings from env.json." in old_block
+    assert "Write config values in app/config.py." in old_block
+    assert store.agents["worker-old"].last_seen_rev == 1
+
+    store.acknowledge_agent("worker-old")
+    assert store.agents["worker-old"].last_seen_rev == store.rev
+
+    store.register_agent("worker-fresh")
+    store.record_compaction("worker-fresh")
+    fresh_block = store.render_for_agent("worker-fresh")
+    assert "[UPDATED]" not in fresh_block
+    assert "Load settings from env.json." in fresh_block
