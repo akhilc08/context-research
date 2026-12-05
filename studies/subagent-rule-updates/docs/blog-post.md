@@ -1,4 +1,4 @@
-# Deleting a Rule From `AGENTS.md` Doesn't Turn It Off
+# Deleting an Agent Rule Doesn't Turn It Off
 
 Coding agents reload declarative instruction files (`AGENTS.md`, `CLAUDE.md`, `.cursor/rules`) from disk during long sessions. Those files change outside the chat window all the time: you `git pull` a teammate's update, edit a workspace rule in another tab, switch harness modes, or resume a long-lived background worker that already compacted an hour ago.
 
