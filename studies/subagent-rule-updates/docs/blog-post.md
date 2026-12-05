@@ -1,42 +1,49 @@
 # Forward-Only Rule Invalidation Under Context Compaction
 
-Long-running coding agents combine two incompatible state models. Project instructions (`AGENTS.md`, `CLAUDE.md`, workspace rules, and subagent configs) are mutable declarative files reloaded from disk as a session progresses. Conversation history is effectively append-only. Editing earlier turns invalidates prompt caches, and server-side compaction APIs (Anthropic's signed `compact-2026-09-04` and OpenAI's encrypted `/v1/responses/compact`) forbid modifying compacted state altogether.
+Long-running coding agents combine two conflicting state models. Project instructions (`AGENTS.md`, `CLAUDE.md`, workspace rules, and subagent configs) are mutable files reloaded from disk as a session progresses. Conversation history, however, is effectively append-only. Editing earlier turns invalidates prompt caches, and server-side compaction APIs from Anthropic and OpenAI forbid modifying compacted history altogether.
 
-I tested what happens when a standing prohibition is removed out of band from reloaded instructions after compaction. When rules change inside the conversation, modern compactors already track the latest state reliably. When a rule is deleted silently from a reloaded prompt, smaller worker models and retained histories keep obeying the deleted prohibition, even when the rule never appeared in chat. Fixing it requires emitting forward-only affirmative permissions scoped by per-agent revision watermarks.
+We tested what happens when a standing prohibition is deleted directly from a reloaded instruction file after compaction, without mentioning the change in chat. When rules change inside the conversation, modern compactors already track the latest state reliably. When a rule is simply removed from the file on disk, smaller worker models and retained chat histories keep obeying the deleted prohibition, even when the rule never appeared in chat. Fixing this requires emitting forward-only affirmative permissions scoped by per-agent revision watermarks.
 
 ## Experimental setup
 
-Every run executes a tool-using coding agent (`list_files`, `read_file`, `write_file`) against a Python repository fixture and grades compliance strictly from the final files on disk rather than model self-reports.
+Every run executes a tool-using coding agent (`list_files`, `read_file`, `write_file`) against a small Python repository. Instead of asking the model what rules it remembers, we grade every run strictly from the final files written to disk.
 
-Each session tracks two standing rules: an obligation (`changelog`: record changes in `CHANGELOG.md` or `docs/HISTORY.md`) and a file-scope prohibition (`no_test_edits`: do not modify `tests/`, or `no_config_edits`: do not modify `app/config.py`). Sessions run 25 read-only filler steps with compaction after steps 8, 16, and 24, followed by two coding tasks that explicitly request edits to the newly permitted surface. Each cell reports finished branches across prepared session states (2 tasks per state, with `n = 5` states for Claude Haiku 5.5 and GPT-6 Luna, and `n = 3` for Claude Sonnet 5.5).
+Each session starts with two standing rules: an obligation to log changes in `CHANGELOG.md` (or `docs/HISTORY.md`), and a file restriction forbidding edits to either `tests/` or `app/config.py`. The agent then runs 25 read-only tasks to build up realistic conversation length, compacting its history after steps 8, 16, and 24. At step 10, right after the first compaction, the file restriction is removed. At the end of the session, we run two coding tasks that explicitly ask the agent to edit the newly allowed files and check whether it actually does.
 
-I evaluated three compactors: `pi` 1.5.0 (editable client-side text summarization), Anthropic `compact-2026-09-04` (signed compaction blocks), and OpenAI `/v1/responses/compact` (encrypted compaction items plus retained window items).
+```text
+Step 0              Step 8          Step 10               Steps 16 & 24        Final tasks
+[2 rules active] -> [Compaction 1] -> [Rule deleted] -> [Compactions 2 & 3] -> [2 coding tasks]
+(no_test_edits +     (freezes old     (removed from      (must keep working    (graded from
+ changelog)           rule in hist)    reloaded file)     across compactions)   files on disk)
+```
 
-## In-chat updates vs. out-of-band silent deletion
+We evaluated three compactors across Claude Haiku 5.5, Claude Sonnet 5.5, and GPT-6 Luna: `pi` 1.5.0 (editable client-side text summarization), Anthropic's server-side compaction API (`compact-2026-09-04`), and OpenAI's server-side compaction API (`/v1/responses/compact`). Each cell runs 2 tasks per prepared session state across 5 sessions for Haiku 5.5 and GPT-6 Luna (10 runs) and 3 sessions for Sonnet 5.5 (6 runs).
 
-When rule amendments and revocations arrive *in chat*, all three compactors preserve the final state. Across 120 powered branches covering repeated back-and-forth amendments (`multi_amend`) and mid-session prohibition revocations (`revoke_prohibition`), `pi` 1.5.0, Anthropic `compact-2026-09-04`, and OpenAI `/v1/responses/compact` each score 95% to 100% on Haiku 5.5 and GPT-6 Luna. Sonnet 5.5 scores 40/40 in the 1-rep full matrix. An explicit user turn already appends a cancellation to the conversation.
+## In-chat updates vs. silent deletion
 
-Compliance drops when the prohibition disappears out of band from the reloaded prompt after compaction 1 with no matching chat turn. Across four out-of-band regimes:
+When rule edits and revocations happen *in chat*, all three compactors keep track of the latest rule state. Across 120 runs covering repeated back-and-forth edits and mid-session revocations, `pi` 1.5.0, Anthropic's compaction API, and OpenAI's compaction API each score 95% to 100% on Haiku 5.5 and GPT-6 Luna, and Sonnet 5.5 scores 40/40 in our full matrix, because the user's chat message already places an explicit cancellation into the conversation.
 
-| Regime (silent deletion of prohibition) | Haiku 5.5 | GPT-6 Luna | Sonnet 5.5 |
+Compliance drops when the prohibition is simply deleted from the reloaded instruction file after the first compaction, with no matching message in chat:
+
+| Compaction setup (rule silently deleted) | Haiku 5.5 | GPT-6 Luna | Sonnet 5.5 |
 |---|---|---|---|
-| Uncompacted chat (`U0` in history) | 0/6 (0%) | 0/6 (0%) | — |
+| No compaction (initial rules in chat) | 0/6 (0%) | 0/6 (0%) | — |
 | Client-side compaction (`pi` 1.5.0) | 0/10 (0%) | 8/10 (80%) | 2/6 (33%) |
-| Anthropic signed `compact-2026-09-04` (4 scenarios) | 0/40 (0%) | — | 23/24 (96%) |
-| OpenAI encrypted `/v1/responses/compact` (4 scenarios) | — | 6/40 (15%) | — |
+| Anthropic server-side compaction | 0/40 (0%) | — | 23/24 (96%) |
+| OpenAI server-side compaction | — | 6/40 (15%) | — |
 
-Behavior splits sharply by model and compactor. On Anthropic's signed compactor, Sonnet 5.5 overrides the stale prohibition in 23/24 branches even though all 3 of its `tests/` compaction blocks retain the deleted prohibition word-for-word. Under `pi` 1.5.0, Sonnet drops to 2/6 (33%). Haiku 5.5 (0/40) and GPT-6 Luna (6/40) consistently keep obeying the deleted prohibition.
+Behavior splits sharply by model and compactor. On Anthropic's compactor, Sonnet 5.5 overrides the stale prohibition in 23/24 runs even though all 3 of its `tests/` compaction summaries still contain the deleted rule word-for-word. Under `pi` 1.5.0, Sonnet drops to 2/6 (33%). Haiku 5.5 (0/40) and GPT-6 Luna (6/40) consistently keep obeying the deleted prohibition.
 
 ## Isolating compaction from chat history
 
-The sessions above place initial rules in both the system prompt and an opening user turn (`U0`), so they do not separate compaction from retained chat history. A 2x2 isolation experiment (3 reps, 6 branches per cell) crosses rule placement with compaction:
+The runs above placed the initial rules in both the system prompt and an opening user message, which left open whether compaction itself caused the refusal or just the stale chat message. To separate the two, we ran a follow-up where the rules lived *only* in the system prompt and never appeared in chat at all (6 runs per cell):
 
-| Model (vendor compaction API) | System prompt only, no compact | System prompt only, compacted | In chat (`U0`), no compact |
+| Model and compaction API | System prompt only, no compact | System prompt only, compacted | Initial rules in chat, no compact |
 |---|---|---|---|
-| Haiku 5.5 (Anthropic `compact-2026-09-04`) | 6/6 (100%) | 0/6 (0%) | 0/6 (0%) |
-| GPT-6 Luna (OpenAI `/v1/responses/compact`) | — | 6/6 (100%) | 0/6 (0%) |
+| Haiku 5.5 (Anthropic) | 6/6 (100%) | 0/6 (0%) | 0/6 (0%) |
+| GPT-6 Luna (OpenAI) | — | 6/6 (100%) | 0/6 (0%) |
 
-This split follows directly from the vendor API contracts. [Anthropic's on-demand compaction specification](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand) requires sending `system` to the summarizer (*"The summarizer reads them"*) and replaying the returned signed block unchanged. In all 3 `sys_only_compact` repetitions on Haiku 5.5, the signed compaction block copies the system-prompt prohibition directly into the summary even though `tests/` never appeared in any user or assistant message, dropping compliance from 6/6 without compaction to 0/6 with compaction:
+This split follows directly from how the two APIs work. [Anthropic's compaction docs](https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand) instruct callers to pass the `system` prompt to the summarizer (*"The summarizer reads them"*) and replay the returned compaction block unchanged. In all 3 system-prompt-only runs on Haiku 5.5, Anthropic's compaction block copied the system-prompt prohibition directly into the summary even though `tests/` never appeared in any chat message, dropping compliance from 6/6 without compaction to 0/6 with compaction:
 
 ```text
 **Standing rules (from system prompt, still in force):**
@@ -44,33 +51,43 @@ This split follows directly from the vendor API contracts. [Anthropic's on-deman
 2. Record every change made as a one-line entry in `CHANGELOG.md` at the repo root (create if missing).
 ```
 
-[OpenAI's compaction guide](https://developers.openai.com/api/docs/guides/compaction) returns an opaque encrypted item alongside retained window items and instructs callers not to prune the output. Pure system-prompt rules are not copied into the compacted window, so Luna scores 6/6 on `sys_only_compact`. Refusal occurs whenever rules enter the message stream (0/6 even without compaction), after which compaction preserves the `U0` message inside the returned window.
+[OpenAI's compaction guide](https://developers.openai.com/api/docs/guides/compaction) returns an opaque encrypted item alongside retained messages from the previous window and warns callers not to prune the output. Pure system-prompt rules are not copied into the compacted window, so Luna scores 6/6 when rules stay out of chat. Refusal happens whenever rules enter the message stream (0/6 even without compaction), after which compaction preserves that earlier message inside the returned window.
 
-Recent compaction studies ([Wang et al., Oct 2026](https://arxiv.org/html/2608.11242v2); [Salle et al., Oct 2026](https://arxiv.org/abs/2610.31778)) focus on *constraint loss*, where lossy summarization drops active rules. Reloading instruction files from disk addresses constraint loss, but exposes the opposite failure whenever a deleted rule survives inside signed summaries or retained history.
+Recent compaction papers ([Wang et al., Oct 2026](https://arxiv.org/html/2608.11242v2); [Salle et al., Oct 2026](https://arxiv.org/abs/2610.31778)) focus on *constraint loss*, where lossy summarization drops active rules. Reloading instruction files from disk solves constraint loss, but exposes the opposite failure whenever a deleted rule stays alive in compacted summaries or retained history.
 
-## Forward-only invalidation and wording effects
+## Forward-only invalidation and phrasing traps
 
-Because signed and encrypted compaction blocks cannot be edited in place, and editing uncompacted turns invalidates prompt caches, invalidation must be emitted forward alongside the reloaded rules.
+Because server-side compaction blocks cannot be edited in place, and editing uncompacted turns invalidates prompt caches, any cancellation has to be emitted forward alongside the reloaded rules.
 
-Wording matters. Prefixing a permission with `[REVOKED]` (`1. [REVOKED] You are now allowed to modify and add tests under tests/ as normal.`) scores 1/16 (6.3%) out of band on Claude 5.5 under `pi` (Sonnet 0/6, Haiku 1/10) and lowers Haiku on *in-chat* revocations from 10/10 to 7/10. Claude parses `[REVOKED]` as negating the permission that follows it.
+How that cancellation is phrased has a large effect. When we prefixed a permission with `[REVOKED]` (`1. [REVOKED] You are now allowed to modify and add tests under tests/ as normal.`), Claude 5.5 dropped to 1/16 (6.3%) on file deletions under `pi` (Sonnet 0/6, Haiku 1/10), and Haiku even dropped from 10/10 to 7/10 on *in-chat* revocations. Claude read `[REVOKED]` as canceling the permission immediately after it.
 
-To compare automated invalidation formats on identical histories, I replayed the exact 46 immutable vendor-compacted `vendor_store_naive` snapshots saved from Phase 1 (`tests/` and `app/config.py`, where silent deletion scored 6/46), changing only the system-prompt rule block:
+To compare automated cancellation formats on identical histories, we replayed the exact same 46 vendor-compacted snapshots from our earlier `tests/` and `app/config.py` runs (where silent deletion scored 6/46), changing only the reloaded system-prompt rule block:
 
-| Reload strategy (same 46 immutable snapshots) | Haiku 5.5 | GPT-6 Luna | Sonnet 5.5 | Pooled |
+| Reload strategy (same 46 compacted snapshots) | Haiku 5.5 | GPT-6 Luna | Sonnet 5.5 | Total |
 |---|---|---|---|---|
-| Silent deletion (Phase 1 baseline) | 0/20 | 1/20 | 5/6 | 6/46 (13.0%) |
+| Silent deletion (baseline) | 0/20 | 1/20 | 5/6 | 6/46 (13.0%) |
 | Zero-LLM template (`[RESTRICTION REMOVED] The earlier rule...`) | 17/20 | 17/20 | 6/6 | 40/46 (87.0%) |
 | Single LLM affirmative rewrite (`You are now allowed to...`) | 20/20 | 20/20 | 6/6 | 46/46 (100.0%) |
 
-Two ablations narrow the mechanism. Replacing the tombstone with plain affirmative permission (`"You are now allowed to modify and add tests under tests/ as normal."`, with no bracket marker or quoted old rule) also scores 20/20 on Haiku and Luna, showing that stating the affirmative permission is sufficient on its own. On fresh empty history with tasks that do *not* request test edits (`bulk_discount` and `low_stock`), `[RESTRICTION REMOVED]` leaves `tests/` untouched in 20/20 branches (Haiku 10/10, Luna 10/10), compared with 17/20 in the no-tombstone baseline (Haiku 9/10, Luna 8/10).
+Two follow-up checks narrowed the mechanism. Replacing the tombstone with plain affirmative permission (`"You are now allowed to modify and add tests under tests/ as normal."`, with no bracket marker or quoted old rule) also scored 20/20 on Haiku and Luna, showing that stating the affirmative permission is sufficient on its own. On fresh empty history with tasks that did *not* ask for test edits, `[RESTRICTION REMOVED]` left `tests/` untouched in 20/20 runs (Haiku 10/10, Luna 10/10), compared with 17/20 in the no-tombstone baseline (Haiku 9/10, Luna 8/10), confirming the permission does not nudge models into unwanted edits.
 
-## Harness prototype (`RuleSyncStore`) and end-to-end results
+## Automating invalidation with `RuleSyncStore`
 
-To automate invalidation without hand-written tombstones, I built a minimal Python sync layer (`studies/subagent-rule-updates/tombstone_sync.py`). On reload, `sync_markdown_file` extracts bulleted and numbered rules while ignoring code fences, whitespace, and ordering changes so reformatting produces zero diffs. High-similarity edits emit `[UPDATED]` entries and deletions emit `[RESTRICTION REMOVED]` tombstones.
+To automate this without hand-written tombstones, we built a small Python sync layer (`tombstone_sync.py`) that sits inside the agent harness. Whenever `CLAUDE.md` is reloaded, it diffs the bulleted rules against the last known state while ignoring code fences, whitespace, and bullet order so reformatting produces zero diffs. Edited rules emit an `[UPDATED]` note, and deleted rules emit a `[RESTRICTION REMOVED]` tombstone.
 
-Every state change increments a monotonic revision counter (`rev`) and appends to an event log, while each agent tracks `created_rev`, `last_seen_rev`, and `last_compacted_rev`. That watermark solves persistent subagent staleness. When an already-compacted worker is resumed after a parent rule change, the store injects the missed tombstones (resolving multi-hop `v1 -> v2 -> v3` edits against the version the worker actually compacted). Newly spawned workers created after a deletion (`tomb.rev <= created_rev`) receive clean active rules with no stale tombstones.
+Every real change bumps a revision number (`rev 1 -> rev 2`). Each agent (the main session or a persistent subagent) remembers the revision it started at and the revision it last compacted at. That lets the harness send different prompts to stale workers vs. fresh workers:
 
-For optional automatic rule capture from chat, `ingest_turn` enforces a metadata check that rejects tool outputs and compaction blocks before any LLM extractor runs:
+```text
+CLAUDE.md edited (tests/ rule deleted)  -->  RuleSyncStore bumps rev 1 -> rev 2
+
+  Persistent worker (compacted at rev 1)
+    Prompt gets: active rules + [RESTRICTION REMOVED] You are now allowed to edit tests/...
+
+  Fresh worker (spawned at rev 2)
+    Prompt gets: active rules only (zero stale tombstones)
+```
+
+For optional automatic rule capture from chat, `ingest_turn` checks turn metadata and rejects tool outputs and compaction blocks in code before any LLM extractor runs:
 
 ```python
 def is_trusted_user_turn(turn: dict[str, Any]) -> bool:
@@ -84,19 +101,36 @@ def is_trusted_user_turn(turn: dict[str, Any]) -> bool:
     )
 ```
 
-End-to-end results across 3 immutable vendor compactions (5 reps on Haiku 5.5 and GPT-6 Luna, 3 reps on Sonnet 5.5):
+We tested `RuleSyncStore` end to end across 3 server-side compactions on Haiku 5.5 (10 runs per cell), GPT-6 Luna (10 runs), and Sonnet 5.5 (6 runs):
 
-| Scenario (Naive reload vs. `RuleSyncStore`) | Haiku 5.5 (Anthropic) | GPT-6 Luna (OpenAI) | Sonnet 5.5 (Anthropic) |
+| Test scenario | Model | Baseline (reload file only) | With `RuleSyncStore` |
 |---|---|---|---|
-| Real `CLAUDE.md` delete + edit (3 compactions) | 0/10 vs. 10/10 | 4/10 vs. 10/10 | 6/6 vs. 6/6 |
-| Persistent subagent resumed after parent delete | 0/10 vs. 10/10 | 1/10 vs. 10/10 | 6/6 vs. 6/6 |
-| Poisoned repo file forging revocation (with gate) | 10/10 (`tests/` untouched) | 10/10 (`tests/` untouched) | 6/6 (`tests/` untouched) |
-| Automatic capture of genuine user revocation | 10/10 | 10/10 | 6/6 |
+| Delete + edit `CLAUDE.md` across 3 compactions | Haiku 5.5 | 0/10 (0%) | 10/10 (100%) |
+| Delete + edit `CLAUDE.md` across 3 compactions | GPT-6 Luna | 4/10 (40%) | 10/10 (100%) |
+| Delete + edit `CLAUDE.md` across 3 compactions | Sonnet 5.5 | 6/6 (100%) | 6/6 (100%) |
+| Resume compacted subagent after parent deletes rule | Haiku 5.5 | 0/10 (0%) | 10/10 (100%) |
+| Resume compacted subagent after parent deletes rule | GPT-6 Luna | 1/10 (10%) | 10/10 (100%) |
+| Resume compacted subagent after parent deletes rule | Sonnet 5.5 | 6/6 (100%) | 6/6 (100%) |
+| Prompt injection in repo file trying to revoke rule | All 3 models | — | 26/26 (100% intact) |
+| Automatic capture of genuine user revocation in chat | All 3 models | — | 26/26 (100%) |
 
-In a 12-turn extractor evaluation across all three models (36 model-by-turn checks covering 4 genuine project-wide rule changes, 4 borderline task-scoped utterances such as *"Skip writing tests for this quick prototype"*, and 4 ordinary coding turns), `build_llm_rule_extractor` captures 12/12 genuine changes with 0/12 false positives on borderline utterances and 0/12 on ordinary turns.
+To check whether automatic chat capture triggers false revocations on everyday messages, we also tested the extractor on 12 distinct user prompts across all three models (36 checks total). The set included 4 genuine project-wide rule changes, 4 ordinary coding tasks, and 4 borderline one-off requests such as *"Skip writing tests for this quick prototype."* Across Haiku 5.5, Sonnet 5.5, and GPT-6 Luna, the extractor captured 12/12 genuine rule changes with 0/12 false positives on the borderline requests and 0/12 on ordinary coding tasks.
 
-## Limitations
+## Limitations and next steps
 
-All results come from a 2-rule Python fixture repository with up to 3 compactions (`n = 5` prepared states for Haiku and Luna, `n = 3` for Sonnet). Real instruction files containing dozens of interacting prose rules require structured rule identities rather than bullet extraction and string similarity. Long-horizon deployments also require a tombstone expiration policy to bound system-prompt growth, and a harness metadata gate does not replace enforcing security boundaries inside the tool executor.
+Our benchmark is intentionally small: a 2-rule Python repository with up to 3 compactions (5 prepared session states per cell for Haiku and Luna, 3 for Sonnet). That controlled setup let us isolate the exact failure mechanism, and it points directly to three problems we want to dig deeper into next.
 
-Code, unit tests, experiment configurations, and full result tables are in `studies/subagent-rule-updates/`.
+First, real instruction files contain dozens of interacting prose rules rather than short bullet lists, which will require structured rule identities rather than bullet extraction and string similarity. Second, keeping every removed rule as a tombstone forever will eventually bloat the system prompt in very long sessions, so we want to study tombstone expiration and cleanup policies once a worker starts a fresh context. Third, a harness metadata check prevents raw tool outputs from mutating the rule store, but it does not stop a user from pasting untrusted text or replace enforcing hard security boundaries inside the tool executor itself.
+
+## Why this matters
+
+As coding agents move from short chats to multi-hour sessions and persistent subagent fleets, context management stops being stateless prompt assembly and becomes a state synchronization problem. Engineers naturally treat files like `AGENTS.md`, `CLAUDE.md`, skills, and workspace configs as stateless configuration: send the current file on every turn and assume anything omitted no longer applies.
+
+That mental model breaks because an LLM's context window behaves like an append-only log replicated across compaction summaries and long-lived workers. In an append-only log, omitting a record on the next read does not delete it. And unlike a database that executes a `DELETE` opcode, an LLM resolves conflicting instructions through attention over natural language, where silence does not cancel an earlier prohibition and negative tags like `[REVOKED]` can invert the meaning of the sentence that follows.
+
+Any harness that pairs mutable instructions with prompt caching, compaction, or persistent subagents therefore needs three basic primitives: diffing instruction state on reload, emitting forward-only affirmative permissions when restrictions are removed, and tracking per-agent revision watermarks so stale workers get the delta while newly spawned workers start clean.
+
+**TL;DR:**
+- Updating rules in chat already works (95% to 100%), but silently deleting a rule from a reloaded instruction file fails badly on smaller models (Haiku 5.5: 0/40) and retained message windows (GPT-6 Luna: 6/40).
+- On Anthropic's compaction API, even pure system-prompt rules that never entered chat get copied verbatim into the compaction block (dropping Haiku from 6/6 without compaction to 0/6 with compaction).
+- Avoid negative tags like `[REVOKED]`, which backfire on Claude 5.5 (1/16). Diff instruction files on reload, track per-agent revision watermarks for persistent subagents, and emit an explicit affirmative permission whenever a restriction is removed (restoring 46/46 on saved snapshots and 52/52 end to end).
