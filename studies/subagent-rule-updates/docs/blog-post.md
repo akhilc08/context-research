@@ -2,7 +2,7 @@
 
 Long-running coding agents combine two incompatible state models. Project instructions (`AGENTS.md`, `CLAUDE.md`, workspace rules, and subagent configs) are mutable declarative files reloaded from disk as a session progresses. Conversation history is effectively append-only. Editing earlier turns invalidates prompt caches, and server-side compaction APIs (Anthropic's signed `compact-2026-09-04` and OpenAI's encrypted `/v1/responses/compact`) forbid modifying compacted state altogether.
 
-This note tests what happens when a standing prohibition is removed out of band from reloaded instructions after compaction. When rules change inside the conversation, modern compactors already track the latest state reliably. When a rule is deleted silently from a reloaded prompt, smaller worker models and retained histories keep obeying the deleted prohibition, even when the rule never appeared in chat. Fixing it requires emitting forward-only affirmative permissions scoped by per-agent revision watermarks.
+I tested what happens when a standing prohibition is removed out of band from reloaded instructions after compaction. When rules change inside the conversation, modern compactors already track the latest state reliably. When a rule is deleted silently from a reloaded prompt, smaller worker models and retained histories keep obeying the deleted prohibition, even when the rule never appeared in chat. Fixing it requires emitting forward-only affirmative permissions scoped by per-agent revision watermarks.
 
 ## Experimental setup
 
